@@ -64,7 +64,8 @@ final class OrderMapper
             $lines,
             $name,
             (string) ($order['email'] ?? ''),
-            (string) ($order['telephone'] ?? '')
+            (string) ($order['telephone'] ?? ''),
+            (string) ($order['currency_code'] ?? '')
         );
     }
 

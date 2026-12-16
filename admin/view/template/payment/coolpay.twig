@@ -20,6 +20,9 @@
     <div class="alert alert-danger"><i class="fa-solid fa-circle-exclamation"></i> {{ library_error|e }}</div>
     {% else %}
     <div id="coolpay-mode-info" class="alert alert-{{ mode_info.type|e('html_attr') }}"><i class="fa-solid fa-circle-info"></i> <span>{{ mode_info.text|e }}</span></div>
+    {% for warning in warnings %}
+    <div class="alert alert-warning coolpay-warning"><i class="fa-solid fa-triangle-exclamation"></i> {{ warning|e }}</div>
+    {% endfor %}
     <div class="card">
       <div class="card-header"><i class="fa-solid fa-pencil"></i> {{ text_edit|e }}</div>
       <div class="card-body">
@@ -33,6 +36,7 @@
                   <input type="hidden" name="payment_coolpay_status" value="0"/>
                   <input type="checkbox" name="payment_coolpay_status" value="1" id="input-payment-coolpay-status" class="form-check-input"{% if payment_coolpay_status %} checked{% endif %}/>
                 </div>
+                <div class="form-text">{{ help_status|e }}</div>
               </div>
             </div>
             <div class="row mb-3">
@@ -60,9 +64,8 @@
             <div class="row mb-3">
               <label for="input-payment-coolpay-merchant-code" class="col-sm-2 col-form-label">{{ entry_merchant_code|e }}</label>
               <div class="col-sm-10">
-                <input type="text" name="payment_coolpay_merchant_code" value="{{ payment_coolpay_merchant_code|e('html_attr') }}" placeholder="MRC-1234567" id="input-payment-coolpay-merchant-code" class="form-control"/>
+                <input type="text" value="{{ payment_coolpay_merchant_code|e('html_attr') }}" id="input-payment-coolpay-merchant-code" class="form-control" readonly/>
                 <div class="form-text">{{ help_merchant_code|e }}</div>
-                <div id="error-payment-coolpay-merchant-code" class="invalid-feedback"></div>
               </div>
             </div>
           </fieldset>

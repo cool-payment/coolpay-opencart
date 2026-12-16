@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace CoolPay\OpenCart\Tests\Support;
 
+use CoolPay\OpenCart\CheckoutSession;
 use CoolPay\OpenCart\OrderSnapshot;
 use CoolPay\OpenCart\OrderStore;
+use CoolPay\OpenCart\OrderUnavailableException;
 use CoolPay\OpenCart\PaymentEvent;
 
 /**
@@ -14,8 +16,11 @@ use CoolPay\OpenCart\PaymentEvent;
  */
 final class FakeOrderStore implements OrderStore
 {
-    /** @var array<int, array{merchant_ref: string, state: string, amount: int, paid_reference: ?string, hold_reference: ?string}> */
+    /** @var array<int, array{merchant_ref: string, state: string, amount: ?int, paid_reference: ?string, hold_reference: ?string, currency: string, deleted: bool}> */
     public $orders = [];
+
+    /** @var array<int, list<CheckoutSession>> */
+    public $sessions = [];
 
     /** @var array<int, list<string>> every comment written to an order, in order */
     public $notes = [];
@@ -38,7 +43,7 @@ final class FakeOrderStore implements OrderStore
     /** @var callable|null runs inside markPaid() before the claim, to simulate a concurrent request */
     public $beforeClaim;
 
-    public function addOrder(int $orderId, string $merchantRef, int $amount, string $state = OrderSnapshot::STATE_AWAITING): void
+    public function addOrder(int $orderId, string $merchantRef, ?int $amount, string $state = OrderSnapshot::STATE_AWAITING, string $currency = 'IDR'): void
     {
         $this->orders[$orderId] = [
             'merchant_ref' => $merchantRef,
@@ -46,7 +51,14 @@ final class FakeOrderStore implements OrderStore
             'amount' => $amount,
             'paid_reference' => null,
             'hold_reference' => null,
+            'currency' => $currency,
+            'deleted' => false,
         ];
+    }
+
+    public function addSession(int $orderId, CheckoutSession $session): void
+    {
+        $this->sessions[$orderId][] = $session;
     }
 
     public function findOrderId(string $merchantRef): ?int
@@ -78,8 +90,26 @@ final class FakeOrderStore implements OrderStore
     public function snapshot(int $orderId): OrderSnapshot
     {
         $order = $this->orders[$orderId];
+        if ($order['deleted']) {
+            throw new OrderUnavailableException('the order no longer exists.');
+        }
 
-        return new OrderSnapshot($orderId, $order['merchant_ref'], $order['state'], $order['amount'], $order['paid_reference']);
+        return new OrderSnapshot($orderId, $order['merchant_ref'], $order['state'], $order['amount'], $order['paid_reference'], $order['currency']);
+    }
+
+    public function sessions(int $orderId): array
+    {
+        return $this->sessions[$orderId] ?? [];
+    }
+
+    public function setSessionStatus(int $orderId, string $sessionId, string $status): void
+    {
+        foreach ($this->sessions[$orderId] ?? [] as $session) {
+            if ($session->id === $sessionId) {
+                $session->status = $status;
+            }
+        }
+        $this->calls[] = 'session:' . $sessionId . ':' . $status;
     }
 
     public function isProcessed(int $orderId, string $reference, string $status): bool
@@ -116,18 +146,22 @@ final class FakeOrderStore implements OrderStore
     public function hold(int $orderId, PaymentEvent $event, bool $changeState, ?string $note): void
     {
         $this->orders[$orderId]['hold_reference'] = $event->reference;
+        $this->calls[] = 'hold:' . $event->reference . ($changeState ? '' : ':note-only');
         if ($changeState) {
             $this->setState($orderId, OrderSnapshot::STATE_HOLD, $note);
         } elseif ($note !== null) {
             $this->addNote($orderId, $note);
         }
-        $this->calls[] = 'hold:' . $event->reference . ($changeState ? '' : ':note-only');
     }
 
     public function cancel(int $orderId, ?string $note): void
     {
-        $this->setState($orderId, OrderSnapshot::STATE_CANCELLED, $note);
-        $this->calls[] = 'cancel';
+        if ($this->orders[$orderId]['state'] === OrderSnapshot::STATE_AWAITING) {
+            $this->calls[] = 'cancel';
+            $this->setState($orderId, OrderSnapshot::STATE_CANCELLED, $note);
+        } elseif ($note !== null) {
+            $this->addNote($orderId, $note);
+        }
     }
 
     public function addNote(int $orderId, string $note): void

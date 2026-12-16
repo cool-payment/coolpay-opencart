@@ -26,6 +26,10 @@ class Coolpay extends \Opencart\System\Engine\Controller
 {
     private const ROUTE = 'extension/coolpay/payment/coolpay';
 
+    /** The catalog startup that keeps the callback and cron routes open in maintenance mode. */
+    private const STARTUP_CODE = 'coolpay';
+    private const STARTUP_ACTION = 'catalog/extension/coolpay/startup/coolpay';
+
     /** @var Extension|null */
     private $coolpay;
 
@@ -61,6 +65,7 @@ class Coolpay extends \Opencart\System\Engine\Controller
             ['id' => Settings::MODE_LIVE, 'name' => $this->language->get('text_mode_live')],
         ];
         $data['mode_info'] = $this->modeInfo($settings);
+        $data['warnings'] = array_values(array_filter([$this->cronWarning(), $this->merchantCodeWarning($settings)]));
         $data['key_fields'] = $this->keyFields($settings);
         $data['payment_coolpay_status'] = (int) $this->config->get(Extension::KEY_STATUS);
         $data['payment_coolpay_merchant_code'] = $settings->merchantCode();
@@ -122,10 +127,6 @@ class Coolpay extends \Opencart\System\Engine\Controller
             $json['error'][Extension::KEY_MODE] = sprintf($this->language->get('error_mode_keys'), $this->modeLabel($mode));
         }
 
-        $merchantCode = trim((string) ($post[Extension::KEY_MERCHANT_CODE] ?? ''), " \t\n\r\0\x0B");
-        if ($merchantCode !== '' && preg_match('/^[A-Za-z0-9-]{3,32}$/', $merchantCode) !== 1) {
-            $json['error'][Extension::KEY_MERCHANT_CODE] = $this->language->get('error_merchant_code');
-        }
         $ttl = trim((string) ($post[Extension::KEY_SESSION_TTL] ?? ''), " \t\n\r\0\x0B");
         if (preg_match('/^\d{1,6}$/', $ttl) !== 1 || (int) $ttl < Settings::MIN_SESSION_TTL || (int) $ttl > Settings::MAX_SESSION_TTL) {
             $json['error'][Extension::KEY_SESSION_TTL] = sprintf($this->language->get('error_session_ttl'), Settings::MIN_SESSION_TTL, Settings::MAX_SESSION_TTL);
@@ -159,13 +160,15 @@ class Coolpay extends \Opencart\System\Engine\Controller
                 $methods[] = $method['id'];
             }
         }
-        if ($changedKey && $merchantCode === (string) $this->config->get(Extension::KEY_MERCHANT_CODE)) {
-            // Maybe another account: forget the merchant code learnt from earlier callbacks (learnt again).
-            $merchantCode = '';
-        }
+        // The merchant code is never typed: it is learnt from the first valid callback. New keys may belong to another
+        // account, so it is learnt again (and an old mismatch notice no longer applies).
+        $merchantCode = $changedKey ? '' : (string) $this->config->get(Extension::KEY_MERCHANT_CODE);
 
         $this->load->model('setting/setting');
         $values = $this->model_setting_setting->getSetting(Extension::CODE);
+        if ($changedKey) {
+            $values[Extension::KEY_MERCHANT_CODE_NOTICE] = '';
+        }
         $values = array_merge($values, $keys, [
             Extension::KEY_STATUS => !empty($post[Extension::KEY_STATUS]) ? 1 : 0,
             Extension::KEY_MODE => $mode,
@@ -302,11 +305,27 @@ class Coolpay extends \Opencart\System\Engine\Controller
             Extension::KEY_CRON_TOKEN => bin2hex(random_bytes(20)),
         ];
         $this->model_setting_setting->editSetting(Extension::CODE, $values + $defaults);
+
+        // CoolPay must reach the callback (and the shop's cron the cron URL) also in maintenance mode.
+        $this->load->model('setting/startup');
+        $this->model_setting_startup->deleteStartupByCode(self::STARTUP_CODE);
+        $this->model_setting_startup->addStartup([
+            'code' => self::STARTUP_CODE,
+            'description' => 'CoolPay: callback and status check stay reachable in maintenance mode',
+            'action' => self::STARTUP_ACTION,
+            'status' => 1,
+            'sort_order' => 0,
+        ]);
     }
 
     public function uninstall(): void
     {
         // The tables and the awaiting status stay: existing orders refer to them. OpenCart removes the settings.
+        if (!$this->user->hasPermission('modify', 'extension/payment')) {
+            return;
+        }
+        $this->load->model('setting/startup');
+        $this->model_setting_startup->deleteStartupByCode(self::STARTUP_CODE);
     }
 
     private function coolpay(): Extension
@@ -375,6 +394,37 @@ class Coolpay extends \Opencart\System\Engine\Controller
         }
 
         return ['type' => 'warning', 'text' => sprintf($this->language->get('text_not_configured'), $this->modeLabel($settings->mode()))];
+    }
+
+    /** A warning while the required status check cron has never run, or not for more than an hour. */
+    private function cronWarning(): string
+    {
+        $lastRun = (int) $this->config->get(Extension::KEY_CRON_LAST_RUN);
+        if ($lastRun <= 0) {
+            return $this->language->get('text_cron_never');
+        }
+        if (time() - $lastRun > Extension::CRON_STALE_SECONDS) {
+            return sprintf($this->language->get('text_cron_stale'), date('Y-m-d H:i:s', $lastRun));
+        }
+
+        return '';
+    }
+
+    /** The notice left by a verified callback whose merchant code differs from the learnt one. */
+    private function merchantCodeWarning(Settings $settings): string
+    {
+        $notice = json_decode((string) $this->config->get(Extension::KEY_MERCHANT_CODE_NOTICE), true);
+        if (!is_array($notice) || !isset($notice['code'], $notice['reference'], $notice['at']) || $settings->merchantCode() === '') {
+            return '';
+        }
+
+        return sprintf(
+            $this->language->get('text_merchant_code_notice'),
+            (string) $notice['reference'],
+            date('Y-m-d H:i:s', (int) $notice['at']),
+            (string) $notice['code'],
+            $settings->merchantCode()
+        );
     }
 
     /**

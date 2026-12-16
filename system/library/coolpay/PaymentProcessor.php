@@ -13,6 +13,8 @@ namespace CoolPay\OpenCart;
 /**
  * Applies one payment event to its order: finds the order, takes the order lock, skips events
  * already processed, asks the DecisionEngine, and carries the decision out through the OrderStore.
+ *
+ * Never calls CoolPay: it decides from the event and stored data only, so a callback is answered fast.
  */
 final class PaymentProcessor
 {
@@ -21,6 +23,9 @@ final class PaymentProcessor
     public const RESULT_DUPLICATE = 'duplicate';
     public const RESULT_UNKNOWN_ORDER = 'unknown_order';
     public const RESULT_REJECTED = 'rejected';
+
+    /** Status recorded for a live payment noted while the shop works in test mode (the PAID record stays free). */
+    public const STATUS_LIVE_IGNORED = 'LIVE_IGNORED';
 
     /** @var OrderStore */
     private $store;
@@ -41,7 +46,8 @@ final class PaymentProcessor
     /**
      * @return array{result: string, action: string|null, reason: string, order_id: int|null}
      *
-     * @throws \RuntimeException when the order lock cannot be taken (answer 5xx so CoolPay retries)
+     * @throws \RuntimeException when the order lock cannot be taken or the database fails (answer 5xx so CoolPay
+     *                           retries); never for an order that can no longer be loaded (a permanent condition)
      */
     public function process(PaymentEvent $event): array
     {
@@ -68,11 +74,26 @@ final class PaymentProcessor
                 return self::result(self::RESULT_DUPLICATE, null, 'already_processed', $orderId);
             }
 
-            $snapshot = $this->store->snapshot($orderId);
-            $decision = DecisionEngine::decide($snapshot, $event, $this->settings->mode(), $this->settings->merchantCode());
+            $sessionProblem = $this->sessionProblem($orderId, $event);
+            if ($sessionProblem !== null) {
+                // Not recorded: a later status check with the full set of sessions decides again.
+                $this->logger->warning(sprintf('%s %s from a status check ignored: %s.', $event->type, $event->reference, $sessionProblem), $orderId);
+
+                return self::result($sessionProblem === 'unknown_session' ? self::RESULT_REJECTED : self::RESULT_IGNORED, null, $sessionProblem, $orderId);
+            }
+
+            try {
+                $snapshot = $this->store->snapshot($orderId);
+            } catch (OrderUnavailableException $e) {
+                $this->logger->warning(sprintf('%s %s (%s) for order %d ignored: %s', $event->type, $event->reference, $event->source, $orderId, $e->getMessage()), $orderId);
+
+                return self::result(self::RESULT_UNKNOWN_ORDER, null, 'order_unavailable', $orderId);
+            }
+
+            $decision = DecisionEngine::decide($snapshot, $event, $this->settings->mode());
             if ($decision->action === Decision::REJECT) {
-                // Not for this shop setup (other mode, other merchant): logged only, the order is not touched,
-                // and nothing is recorded so the event can still be applied after the settings are fixed.
+                // Not for the active mode: logged only, the order is not touched, and nothing is recorded so the
+                // event can still be applied after the settings are fixed.
                 $this->logger->warning(sprintf('%s %s rejected: %s. %s', $event->type, $event->reference, $decision->reason, (string) $decision->note), $orderId);
 
                 return self::result(self::RESULT_REJECTED, $decision->action, $decision->reason, $orderId);
@@ -100,8 +121,69 @@ final class PaymentProcessor
     }
 
     /**
-     * Carries the decision out. A state change writes the note on its own history entry; every other decision
-     * writes it as a staff note.
+     * A verified live payment that the shop ignores because it works in test mode: staff must see it, so the order
+     * gets a note (once per reference) when it has a live session. Never changes the order state.
+     */
+    public function noteIgnoredLivePayment(PaymentEvent $event): void
+    {
+        $orderId = $event->merchantRef === null ? null : $this->store->findOrderId($event->merchantRef);
+        if ($orderId === null) {
+            return;
+        }
+        if (!$this->store->lock($orderId)) {
+            $this->logger->warning(sprintf('Live payment %s for order %d not noted: the order is busy.', $event->reference, $orderId), $orderId);
+
+            return;
+        }
+        try {
+            $hasLiveSession = false;
+            foreach ($this->store->sessions($orderId) as $session) {
+                $hasLiveSession = $hasLiveSession || $session->mode === Settings::MODE_LIVE;
+            }
+            if (!$hasLiveSession || $this->store->isProcessed($orderId, $event->reference, self::STATUS_LIVE_IGNORED)) {
+                return;
+            }
+            $this->store->snapshot($orderId);
+            $this->store->addNote($orderId, sprintf(
+                'CoolPay: pembayaran live %s sebesar %s masuk, tetapi toko sedang dalam mode uji, jadi status pesanan tidak diubah. Periksa pembayaran ini di Dashboard CoolPay dan ubah status pesanan secara manual bila perlu.',
+                $event->reference,
+                DecisionEngine::rupiah($event->amount)
+            ));
+            $noted = clone $event;
+            $noted->status = self::STATUS_LIVE_IGNORED;
+            $this->store->recordEvent($orderId, $noted, Decision::NOTE, 'live_payment_in_test_mode');
+        } catch (OrderUnavailableException $e) {
+            $this->logger->warning(sprintf('Live payment %s for order %d not noted: %s', $event->reference, $orderId, $e->getMessage()), $orderId);
+        } finally {
+            $this->store->unlock($orderId);
+        }
+    }
+
+    /**
+     * A status-check event must come from sessions of the order, and "every session ended" must still cover all of
+     * them (the customer may have opened a new session since the check started).
+     */
+    private function sessionProblem(int $orderId, PaymentEvent $event): ?string
+    {
+        if ($event->source !== PaymentEvent::SOURCE_STATUS_CHECK || $event->sessionIds === []) {
+            return null;
+        }
+        $known = CheckoutSession::ids($this->store->sessions($orderId));
+        foreach ($event->sessionIds as $id) {
+            if (!in_array($id, $known, true)) {
+                return 'unknown_session';
+            }
+        }
+        if ($event->type === PaymentEvent::TYPE_SESSION_EXPIRED && array_diff($known, $event->sessionIds) !== []) {
+            return 'new_session';
+        }
+
+        return null;
+    }
+
+    /**
+     * Carries the decision out. A state change writes its note itself; every other decision writes it as a staff
+     * note.
      */
     private function apply(int $orderId, PaymentEvent $event, Decision $decision): Decision
     {
@@ -127,7 +209,7 @@ final class PaymentProcessor
 
                 return $decision;
             default:
-                // DOUBLE_PAYMENT and IGNORE change no state.
+                // DOUBLE_PAYMENT, NOTE, and IGNORE change no state.
                 break;
         }
         if ($decision->note !== null) {

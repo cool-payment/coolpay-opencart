@@ -13,6 +13,7 @@ namespace CoolPay\OpenCart\Adapter;
 use CoolPay\Client;
 use CoolPay\OpenCart\Logger;
 use CoolPay\OpenCart\PaymentProcessor;
+use CoolPay\OpenCart\SessionCreator;
 use CoolPay\OpenCart\Settings;
 use CoolPay\OpenCart\StatusChecker;
 
@@ -44,6 +45,11 @@ final class Extension
     public const KEY_HOLD_STATUS = 'payment_coolpay_hold_status_id';
     public const KEY_SORT_ORDER = 'payment_coolpay_sort_order';
     public const KEY_CRON_TOKEN = 'payment_coolpay_cron_token';
+    public const KEY_CRON_LAST_RUN = 'payment_coolpay_cron_last_run';
+    public const KEY_MERCHANT_CODE_NOTICE = 'payment_coolpay_merchant_code_notice';
+
+    /** The settings page warns when the status check cron has not run for longer than this. */
+    public const CRON_STALE_SECONDS = 3600;
 
     /** Secret key field and callback secret field of each mode. */
     public const KEY_FIELDS = [
@@ -120,12 +126,17 @@ final class Extension
         return (bool) $this->config->get(self::KEY_STATUS) && $this->settings()->isConfigured() && $this->statusIds()['awaiting'] > 0;
     }
 
-    public function client(?string $secretKey = null): Client
+    /**
+     * @param bool $quickReads for reads inside a customer's page request (status polling, the payment page check
+     *                         before a session is replaced): no retries and a short timeout, so the page never hangs
+     */
+    public function client(?string $secretKey = null, bool $quickReads = false): Client
     {
         return new Client($secretKey ?? $this->settings()->secretKey(), [
             'base_url' => Settings::apiBase(),
-            'timeout' => 20,
-            'connect_timeout' => 8,
+            'timeout' => $quickReads ? 5 : 20,
+            'connect_timeout' => $quickReads ? 3 : 8,
+            'max_retries' => $quickReads ? 0 : 2,
             'app_info' => [
                 'name' => 'CoolPay-OpenCart',
                 'version' => self::VERSION,
@@ -165,19 +176,28 @@ final class Extension
 
     /**
      * @param object $orderModel catalog model checkout/order
+     * @param bool   $quickReads see client()
      */
-    public function statusChecker(object $orderModel): StatusChecker
+    public function statusChecker(object $orderModel, bool $quickReads = false): StatusChecker
     {
-        $client = $this->client();
+        $client = $this->client(null, $quickReads);
 
         return new StatusChecker(static function (string $sessionId) use ($client): array {
             return $client->checkoutSessions->retrieve($sessionId);
-        }, $this->processor($orderModel));
+        }, $this->processor($orderModel), $this->orderStore($orderModel), $this->logger());
     }
 
-    public function sessionService(): SessionService
+    /**
+     * @param object $orderModel catalog model checkout/order
+     */
+    public function sessionService(object $orderModel): SessionService
     {
-        return new SessionService($this->client(), $this->repository(), $this->settings(), $this->logger());
+        $client = $this->client();
+        $creator = new SessionCreator(static function (array $params, string $key) use ($client): array {
+            return $client->checkoutSessions->create($params, ['idempotency_key' => $key]);
+        }, $this->logger());
+
+        return new SessionService($creator, $this->repository(), $this->settings(), $this->logger(), $this->statusChecker($orderModel, true));
     }
 
     /**

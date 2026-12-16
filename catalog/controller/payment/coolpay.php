@@ -15,6 +15,7 @@ use CoolPay\Exception\CoolPayException;
 use CoolPay\OpenCart\Adapter\Extension;
 use CoolPay\OpenCart\Adapter\OrderMapper;
 use CoolPay\OpenCart\CallbackHandler;
+use CoolPay\OpenCart\MerchantCode;
 use CoolPay\OpenCart\OrderSnapshot;
 use CoolPay\OpenCart\Settings;
 use CoolPay\OpenCart\StatusChecker;
@@ -26,7 +27,8 @@ use CoolPay\OpenCart\StatusChecker;
  * - result(): the confirmation page, which waits for the status the shop received from CoolPay;
  * - status(): payment status as JSON for those pages (key-protected);
  * - callback(): CoolPay callbacks (signature-verified raw body);
- * - cron(): token-protected status check of orders that still await payment.
+ * - cron(): token-protected status check of orders that still await payment (required: it also cancels orders
+ *   whose sessions all ended unpaid).
  */
 class Coolpay extends \Opencart\System\Engine\Controller
 {
@@ -94,9 +96,13 @@ class Coolpay extends \Opencart\System\Engine\Controller
         if (!$json) {
             $orderId = (int) $order['order_id'];
             $repository = $coolpay->repository();
-            $repository->create($orderId, (int) $order['store_id'], $coolpay->settings()->merchantRef($orderId), bin2hex(random_bytes(20)), $amount);
-            $row = $repository->findByOrderId($orderId);
+            $merchantRef = $coolpay->settings()->merchantRef($orderId);
+            // Idempotent: a second confirm of the same order keeps its row. False when the merchant_ref is already
+            // taken by another order (never silently dropped).
+            $created = $repository->create($orderId, (int) $order['store_id'], $merchantRef, bin2hex(random_bytes(20)), $amount);
+            $row = $created ? $repository->findByOrderId($orderId) : null;
             if ($row === null) {
+                $coolpay->logger()->error(sprintf('Order %d could not be registered for CoolPay: merchant_ref %s is already used by another order.', $orderId, $merchantRef), $orderId);
                 $json['error'] = $this->language->get('error_session');
             } else {
                 if ($currentStatus === 0) {
@@ -153,7 +159,13 @@ class Coolpay extends \Opencart\System\Engine\Controller
                         $this->model_checkout_order->getProducts($orderId),
                         $this->model_checkout_order->getTotals($orderId)
                     );
-                    $session = $coolpay->sessionService()->ensure($orderData);
+                    $session = $coolpay->sessionService($this->model_checkout_order)->ensure($orderData);
+                    if ($session === null) {
+                        // A stored session was paid meanwhile (its callback had not arrived yet).
+                        $this->response->redirect($this->pageUrl('result', $orderId, (string) $row['access_key']));
+
+                        return;
+                    }
                     $data['token'] = $session['token'];
                 } catch (CoolPayException $e) {
                     $coolpay->logger()->error('Checkout session for order ' . $orderId . ' failed: ' . $e->getMessage(), $orderId);
@@ -161,6 +173,9 @@ class Coolpay extends \Opencart\System\Engine\Controller
                 } catch (\InvalidArgumentException $e) {
                     $coolpay->logger()->error('Checkout session for order ' . $orderId . ' refused: ' . $e->getMessage(), $orderId);
                     $data['error'] = $this->language->get('error_not_payable');
+                } catch (\RuntimeException $e) {
+                    $coolpay->logger()->error('Checkout session for order ' . $orderId . ' failed: ' . $e->getMessage(), $orderId);
+                    $data['error'] = $this->language->get('error_session');
                 }
             }
         }
@@ -210,8 +225,8 @@ class Coolpay extends \Opencart\System\Engine\Controller
 
     /**
      * Payment status as JSON for the payment and confirmation pages. While the order awaits payment it also reads
-     * the checkout session from CoolPay, at most every 10 seconds per order, and only for a session of the active
-     * mode (an order is never marked paid by the other mode).
+     * the order's open checkout sessions of the active mode from CoolPay, at most every 10 seconds per order, with
+     * no retries and a short timeout (an order is never marked paid by the other mode).
      */
     public function status(): void
     {
@@ -227,12 +242,11 @@ class Coolpay extends \Opencart\System\Engine\Controller
         $coolpay = $this->coolpay();
         if (
             $state['state'] === OrderSnapshot::STATE_AWAITING && $coolpay->settings()->isConfigured()
-            && !empty($row['session_id']) && $row['session_mode'] === $coolpay->settings()->mode()
             && $coolpay->repository()->claimStatusCheck($orderId, time(), StatusChecker::MIN_INTERVAL_SECONDS)
         ) {
             try {
                 $this->load->model('checkout/order');
-                $coolpay->statusChecker($this->model_checkout_order)->check((string) $row['session_id'], (string) $row['merchant_ref']);
+                $coolpay->statusChecker($this->model_checkout_order, true)->checkOrder($orderId, (string) $row['merchant_ref'], $coolpay->settings()->mode(), time());
                 [$order, $row] = $this->orderById($orderId);
                 $state = $this->customerState($order, $row);
             } catch (CoolPayException $e) {
@@ -264,18 +278,35 @@ class Coolpay extends \Opencart\System\Engine\Controller
         $signature = isset($this->request->server['HTTP_X_COOLPAY_SIGNATURE']) ? (string) $this->request->server['HTTP_X_COOLPAY_SIGNATURE'] : null;
         [$status, $body] = $handler->handle((string) ($this->request->server['REQUEST_METHOD'] ?? 'GET'), $raw, $signature);
 
-        // Learn the merchant code from the first verified callback of the active mode.
+        // The merchant code is learnt from the first verified callback of the active mode. Another code later is a
+        // configuration warning for the settings page; the event itself was applied (the signature proves it).
         $event = $handler->lastEvent();
-        if ($status === 200 && $event !== null && $settings->merchantCode() === '' && $event->merchantCode !== null && preg_match('/^[A-Za-z0-9-]{3,32}$/', $event->merchantCode) === 1) {
-            $this->saveSettingValue(Extension::KEY_MERCHANT_CODE, $event->merchantCode);
+        if ($event !== null) {
+            $check = MerchantCode::compare($settings->merchantCode(), $event->merchantCode);
+            if ($check === MerchantCode::LEARN) {
+                $this->saveSettingValue(Extension::KEY_MERCHANT_CODE, (string) $event->merchantCode);
+            } elseif ($check === MerchantCode::MISMATCH) {
+                $coolpay->logger()->warning(sprintf(
+                    'Callback %s carried merchant code %s, but this shop learnt %s. Applied anyway (valid signature); check the keys.',
+                    $event->reference,
+                    (string) $event->merchantCode,
+                    $settings->merchantCode()
+                ));
+                $this->saveSettingValue(Extension::KEY_MERCHANT_CODE_NOTICE, (string) json_encode([
+                    'code' => $event->merchantCode,
+                    'reference' => $event->reference,
+                    'at' => time(),
+                ]));
+            }
         }
 
         $this->json($status, $body);
     }
 
     /**
-     * Re-checks every order of the last 48 hours that still awaits payment, for hosts whose firewall blocks
-     * callbacks. Protected by the token shown in the admin settings.
+     * Re-checks every order of the last 48 hours that still awaits payment: applies payments whose callback did not
+     * arrive (a firewall), and cancels orders whose sessions all ended unpaid. Required; protected by the token shown
+     * in the admin settings, which also shows when it last ran.
      */
     public function cron(): void
     {
@@ -287,6 +318,7 @@ class Coolpay extends \Opencart\System\Engine\Controller
 
             return;
         }
+        $this->saveSettingValue(Extension::KEY_CRON_LAST_RUN, (string) time());
         if (!$coolpay->settings()->isConfigured()) {
             $this->json(503, ['error' => 'not_configured']);
 
@@ -299,13 +331,14 @@ class Coolpay extends \Opencart\System\Engine\Controller
         $mode = $coolpay->settings()->mode();
         $since = date('Y-m-d H:i:s', time() - self::CRON_WINDOW_SECONDS);
         $summary = ['checked' => 0, 'changed' => 0, 'open' => 0, 'errors' => 0];
-        foreach ($repository->awaitingForStatusCheck($coolpay->statusIds()['awaiting'], $since, self::CRON_BATCH) as $row) {
-            if ($row['session_mode'] !== $mode || !$repository->claimStatusCheck((int) $row['order_id'], time(), StatusChecker::MIN_INTERVAL_SECONDS)) {
+        foreach ($repository->awaitingForStatusCheck($coolpay->statusIds()['awaiting'], $since, self::CRON_BATCH, $mode) as $row) {
+            $orderId = (int) $row['order_id'];
+            if (!$repository->claimStatusCheck($orderId, time(), StatusChecker::MIN_INTERVAL_SECONDS)) {
                 continue;
             }
             ++$summary['checked'];
             try {
-                $result = $checker->check((string) $row['session_id'], (string) $row['merchant_ref']);
+                $result = $checker->checkOrder($orderId, (string) $row['merchant_ref'], $mode, time());
                 if ($result === null) {
                     ++$summary['open'];
                 } elseif ($result['result'] === 'applied') {
@@ -313,7 +346,7 @@ class Coolpay extends \Opencart\System\Engine\Controller
                 }
             } catch (\Exception $e) {
                 ++$summary['errors'];
-                $coolpay->logger()->warning('Cron status check for order ' . $row['order_id'] . ' failed: ' . $e->getMessage(), (int) $row['order_id']);
+                $coolpay->logger()->warning('Cron status check for order ' . $orderId . ' failed: ' . $e->getMessage(), $orderId);
             }
         }
 

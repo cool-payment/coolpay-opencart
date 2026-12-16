@@ -29,6 +29,9 @@ $_['text_session']                  = 'Checkout session';
 $_['text_until']                    = 'until';
 $_['text_events']                   = 'Payment events';
 $_['text_none']                     = '-';
+$_['text_cron_never']               = 'The status check cron has not run yet. Set it up (see Status check URL (cron) below): without it, orders whose callback did not arrive stay unpaid, and unpaid orders are never cancelled.';
+$_['text_cron_stale']               = 'The status check cron last ran at %s, more than an hour ago. Check the cron job of your server.';
+$_['text_merchant_code_notice']     = 'Callback %s at %s carried merchant code %s, but this shop learnt merchant code %s. The payment was still applied, because the signature was valid. Check that this shop and the CoolPay account in the keys belong together; if you changed account, save the new keys again.';
 
 // Entry
 $_['entry_status']                  = 'Status';
@@ -43,8 +46,8 @@ $_['entry_session_ttl']             = 'Payment time limit (seconds)';
 $_['entry_prefix']                  = 'Order number prefix';
 $_['entry_awaiting_status']         = 'Awaiting payment';
 $_['entry_paid_status']             = 'Paid';
-$_['entry_cancelled_status']        = 'Cancelled (failed or expired payment)';
-$_['entry_hold_status']             = 'Held for review (amount does not match)';
+$_['entry_cancelled_status']        = 'Cancelled (every payment session ended unpaid)';
+$_['entry_hold_status']             = 'Held for review (amount or currency does not match)';
 $_['entry_debug']                   = 'Debug log';
 $_['entry_sort_order']              = 'Sort order';
 $_['entry_callback_url']            = 'Callback URL';
@@ -57,18 +60,19 @@ $_['entry_result']                  = 'Result';
 
 // Help
 $_['help_mode']                     = 'The shop takes payments in this mode only. Both modes use the same callback URL; callbacks of the other mode are answered and ignored.';
+$_['help_status']                   = 'Turn this off to hide CoolPay at checkout; callbacks, payment status, and the cron keep working for orders that already await payment. Do not uninstall the extension while orders still await payment: uninstalling deletes the keys, so their callbacks are refused.';
 $_['help_test_secret_key']          = 'From the CoolPay Dashboard, Integration menu, Sandbox. Keep it secret.';
 $_['help_live_secret_key']          = 'From the CoolPay Dashboard, Integration menu, Live. Can stay empty until your account is live.';
 $_['help_callback_secret']          = 'Used to check that payment callbacks really come from CoolPay.';
-$_['help_merchant_code']            = 'Optional, for example MRC-1234567. Callbacks for another merchant code are ignored. Filled in automatically by the first valid callback.';
+$_['help_merchant_code']            = 'Learnt from the first valid callback, for example MRC-1234567; empty until then. Shown to check that the keys belong to the right CoolPay account.';
 $_['help_methods_empty']            = 'Press "Test connection" to load the methods of your account. Without a choice, every active method is offered.';
 $_['help_methods']                  = 'Leave all unticked to offer every method that is active in your account.';
 $_['help_session_ttl']              = 'How long the customer can pay. Default %d (24 hours), minimum %d (1 hour).';
-$_['help_prefix']                   = 'Sent to CoolPay before the order ID, for example OC-12. Use a different prefix for each shop on the same CoolPay account.';
+$_['help_prefix']                   = 'Sent to CoolPay before the order ID, for example OC-12. Must not end with a digit. One CoolPay account serves one shop: a second shop or a staging copy of this shop needs its own CoolPay account, or at least its own prefix.';
 $_['help_statuses']                 = 'CoolPay moves an order to these statuses. The awaiting status was created when the extension was installed.';
 $_['help_debug']                    = 'Writes every CoolPay step to system/storage/logs/coolpay.log. Keys and secrets are always hidden. Errors are always written.';
 $_['help_callback_url']             = 'Enter this URL in the CoolPay Dashboard, Integration menu, Callback URL. CoolPay sends payment results there.';
-$_['help_cron_url']                 = 'Optional. If your server firewall blocks callbacks, call this URL every 5 minutes from a cron job. It checks orders from the last 48 hours that still await payment.';
+$_['help_cron_url']                 = 'Required. Call this URL every 5 minutes from a cron job of your server. It checks orders from the last 48 hours that still await payment: it applies payments whose callback did not arrive, and cancels orders whose payment time has ended.';
 
 // Button
 $_['button_test']                   = 'Test connection';
@@ -83,9 +87,8 @@ $_['error_live_callback_secret']    = 'The live callback secret must start with 
 $_['error_secret_in_key_field']     = 'A callback secret (cp_..._whsec_) was entered in a secret key field. Enter it in the callback secret field.';
 $_['error_key_in_secret_field']     = 'A secret key (cp_..._sk_) was entered in a callback secret field. Enter it in the secret key field.';
 $_['error_mode_keys']               = 'Enter the secret key and the callback secret of %s before you switch to it.';
-$_['error_merchant_code']           = 'The merchant code looks wrong. Copy it from the CoolPay Dashboard, for example MRC-1234567.';
 $_['error_session_ttl']             = 'The payment time limit must be %d to %d seconds.';
-$_['error_prefix']                  = 'The order number prefix may only use letters, digits, "-" and "_", at most 20 characters.';
+$_['error_prefix']                  = 'The order number prefix must be 1 to 20 letters, digits, "-" or "_", and must not end with a digit (for example OC-).';
 $_['error_status_id']               = 'Choose an order status.';
 $_['error_test_key']                = 'Enter a valid secret key of %s first.';
 $_['error_authentication']          = 'CoolPay refused the secret key. Check the key in the CoolPay Dashboard, Integration menu.';

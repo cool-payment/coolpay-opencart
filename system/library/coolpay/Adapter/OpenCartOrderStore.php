@@ -12,6 +12,7 @@ namespace CoolPay\OpenCart\Adapter;
 
 use CoolPay\OpenCart\OrderSnapshot;
 use CoolPay\OpenCart\OrderStore;
+use CoolPay\OpenCart\OrderUnavailableException;
 use CoolPay\OpenCart\PaymentEvent;
 
 /**
@@ -59,18 +60,39 @@ final class OpenCartOrderStore implements OrderStore
     public function snapshot(int $orderId): OrderSnapshot
     {
         $row = $this->repository->findByOrderId($orderId);
+        if ($row === null) {
+            throw new OrderUnavailableException('the CoolPay row of the order no longer exists.');
+        }
         $order = $this->orders->getOrder($orderId);
-        if ($row === null || !$order) {
-            throw new \RuntimeException('CoolPay order ' . $orderId . ' not found.');
+        if (!$order) {
+            // Deleted in the admin: a permanent condition, answered 200 so CoolPay stops retrying.
+            throw new OrderUnavailableException('the order no longer exists in OpenCart.');
+        }
+        try {
+            $amount = OrderMapper::total($order);
+        } catch (\InvalidArgumentException $e) {
+            // Not in rupiah (any more): a payment is held for review, never applied.
+            $amount = null;
         }
 
         return new OrderSnapshot(
             $orderId,
             (string) $row['merchant_ref'],
             $this->stateOf((int) $order['order_status_id']),
-            OrderMapper::total($order),
-            $row['paid_reference'] !== null && $row['paid_reference'] !== '' ? (string) $row['paid_reference'] : null
+            $amount,
+            $row['paid_reference'] !== null && $row['paid_reference'] !== '' ? (string) $row['paid_reference'] : null,
+            (string) ($order['currency_code'] ?? '')
         );
+    }
+
+    public function sessions(int $orderId): array
+    {
+        return $this->repository->sessions($orderId);
+    }
+
+    public function setSessionStatus(int $orderId, string $sessionId, string $status): void
+    {
+        $this->repository->setSessionStatus($orderId, $sessionId, $status);
     }
 
     public function isProcessed(int $orderId, string $reference, string $status): bool
