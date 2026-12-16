@@ -1,0 +1,32 @@
+{# CoolPay for OpenCart: confirmation page, kept in step with the status the shop received from CoolPay. Breadcrumb texts come from language files and may hold an icon, as in the core templates. #}
+{{ header }}
+<div id="coolpay-result-page" class="container">
+  <ul class="breadcrumb">
+    {% for breadcrumb in breadcrumbs %}
+    <li class="breadcrumb-item">{% if breadcrumb.href %}<a href="{{ breadcrumb.href|e('html_attr') }}">{{ breadcrumb.text }}</a>{% else %}{{ breadcrumb.text }}{% endif %}</li>
+    {% endfor %}
+  </ul>
+  <div class="row">{{ column_left }}
+    <div id="content" class="col">{{ content_top }}
+      <h1>{{ heading_title|e }}</h1>
+      <section id="coolpay-return" class="coolpay-return coolpay-return--{{ state.state|e('html_attr') }}"
+        data-status-url="{{ status_url|e('html_attr') }}"
+        data-state="{{ state.state|e('html_attr') }}"
+        data-msg-slow="{{ text_slow|e('html_attr') }}">
+        <p class="coolpay-return__message" role="status" aria-live="polite">{{ state.message|e }}</p>
+        <p class="coolpay-return__reference"{% if not state.reference %} hidden{% endif %}>
+          {{ text_reference|e }}: <strong class="coolpay-return__reference-value">{{ state.reference|e }}</strong>
+        </p>
+        <p>{{ text_order|e }} #{{ order_id|e }}, {{ total|e }}</p>
+        <p class="coolpay-return__pay"{% if state.state != 'awaiting' %} hidden{% endif %}>
+          <a class="btn btn-primary" href="{{ pay_url|e('html_attr') }}">{{ button_pay|e }}</a>
+        </p>
+      </section>
+      <div class="d-flex gap-2 justify-content-end">
+        {% if orders %}<a href="{{ orders|e('html_attr') }}" class="btn btn-light">{{ button_orders|e }}</a>{% endif %}
+        <a href="{{ continue|e('html_attr') }}" class="btn btn-primary">{{ button_continue|e }}</a>
+      </div>
+      {{ content_bottom }}</div>
+    {{ column_right }}</div>
+</div>
+{{ footer }}

@@ -1,0 +1,58 @@
+{
+    "name": "coolpay-id/coolpay-opencart",
+    "description": "CoolPay payment extension for OpenCart 4.1: QRIS and Virtual Account through the CoolPay popup.",
+    "type": "project",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "PT Hobicode Teknologi Indonesia",
+            "homepage": "https://coolpay.id"
+        }
+    ],
+    "require": {
+        "php": ">=8.0",
+        "ext-json": "*",
+        "coolpay-id/coolpay-php": "^1.0"
+    },
+    "require-dev": {
+        "phpcompatibility/php-compatibility": "^10.0@alpha",
+        "phpunit/phpunit": "^9.6",
+        "squizlabs/php_codesniffer": "^4.0"
+    },
+    "repositories": [
+        {
+            "type": "path",
+            "url": "../coolpay-php",
+            "options": {
+                "symlink": false,
+                "versions": {
+                    "coolpay-id/coolpay-php": "1.0.0"
+                }
+            }
+        }
+    ],
+    "autoload": {
+        "psr-4": {
+            "CoolPay\\OpenCart\\": "system/library/coolpay/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "CoolPay\\OpenCart\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "prepend-autoloader": false,
+        "sort-packages": true,
+        "platform": {
+            "php": "8.0.30"
+        },
+        "allow-plugins": {
+            "dealerdirect/phpcodesniffer-composer-installer": true
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "compat": "phpcs"
+    }
+}

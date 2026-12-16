@@ -1,0 +1,40 @@
+{# CoolPay for OpenCart: confirm block of the checkout. #}
+<fieldset id="coolpay-confirm" class="coolpay-confirm">
+  <div class="d-flex align-items-center gap-3 border rounded p-3 mb-2">
+    <img src="{{ logo|e('html_attr') }}" alt="CoolPay" width="40" height="40"/>
+    <div>
+      <p class="mb-1"><strong>{{ text_description|e }}</strong></p>
+      <p class="mb-0 text-muted">{{ text_instruction|e }}</p>
+    </div>
+  </div>
+  <div class="text-end">
+    <button type="button" id="button-confirm" class="btn btn-primary">{{ button_confirm|e }}</button>
+  </div>
+</fieldset>
+<script type="text/javascript"><!--
+$('#button-confirm').on('click', function() {
+    var element = this;
+
+    $.ajax({
+        url: '{{ confirm_url|e('js') }}',
+        dataType: 'json',
+        beforeSend: function() {
+            $(element).button('loading');
+        },
+        success: function(json) {
+            if (json['error']) {
+                $(element).button('reset');
+                $('#alert').prepend('<div class="alert alert-danger alert-dismissible"><i class="fa-solid fa-circle-exclamation"></i> ' + $('<div>').text(json['error']).html() + ' <button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>');
+            }
+
+            if (json['redirect']) {
+                location = json['redirect'];
+            }
+        },
+        error: function(xhr, ajaxOptions, thrownError) {
+            $(element).button('reset');
+            console.log(thrownError + "\r\n" + xhr.statusText + "\r\n" + xhr.responseText);
+        }
+    });
+});
+//--></script>

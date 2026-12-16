@@ -1,0 +1,243 @@
+{# CoolPay for OpenCart: settings page. Key fields are always empty; stored keys are only shown masked. #}
+{{ header }}{{ column_left }}
+<div id="content">
+  <div class="page-header">
+    <div class="container-fluid">
+      <div class="float-end">
+        <button type="button" id="button-coolpay-test" class="btn btn-light"><i class="fa-solid fa-plug"></i> {{ button_test|e }}</button>
+        <button type="submit" form="form-payment" id="button-coolpay-save" data-bs-toggle="tooltip" title="{{ button_save|e('html_attr') }}" class="btn btn-primary"><i class="fa-solid fa-save"></i></button>
+        <a href="{{ back|e('html_attr') }}" data-bs-toggle="tooltip" title="{{ button_back|e('html_attr') }}" class="btn btn-light"><i class="fa-solid fa-reply"></i></a></div>
+      <h1>{{ heading_title|e }}</h1>
+      <ol class="breadcrumb">
+        {% for breadcrumb in breadcrumbs %}
+          <li class="breadcrumb-item"><a href="{{ breadcrumb.href|e('html_attr') }}">{{ breadcrumb.text|e }}</a></li>
+        {% endfor %}
+      </ol>
+    </div>
+  </div>
+  <div class="container-fluid">
+    {% if library_error %}
+    <div class="alert alert-danger"><i class="fa-solid fa-circle-exclamation"></i> {{ library_error|e }}</div>
+    {% else %}
+    <div id="coolpay-mode-info" class="alert alert-{{ mode_info.type|e('html_attr') }}"><i class="fa-solid fa-circle-info"></i> <span>{{ mode_info.text|e }}</span></div>
+    <div class="card">
+      <div class="card-header"><i class="fa-solid fa-pencil"></i> {{ text_edit|e }}</div>
+      <div class="card-body">
+        <form id="form-payment" action="{{ save|e('html_attr') }}" method="post" autocomplete="off">
+          <fieldset>
+            <legend>{{ text_keys|e }}</legend>
+            <div class="row mb-3">
+              <label class="col-sm-2 col-form-label">{{ entry_status|e }}</label>
+              <div class="col-sm-10">
+                <div class="form-check form-switch form-switch-lg">
+                  <input type="hidden" name="payment_coolpay_status" value="0"/>
+                  <input type="checkbox" name="payment_coolpay_status" value="1" id="input-payment-coolpay-status" class="form-check-input"{% if payment_coolpay_status %} checked{% endif %}/>
+                </div>
+              </div>
+            </div>
+            <div class="row mb-3">
+              <label for="input-payment-coolpay-mode" class="col-sm-2 col-form-label">{{ entry_mode|e }}</label>
+              <div class="col-sm-10">
+                <select name="payment_coolpay_mode" id="input-payment-coolpay-mode" class="form-select">
+                  {% for item in modes %}
+                  <option value="{{ item.id|e('html_attr') }}"{% if item.id == mode %} selected{% endif %}>{{ item.name|e }}</option>
+                  {% endfor %}
+                </select>
+                <div class="form-text">{{ help_mode|e }}</div>
+                <div id="error-payment-coolpay-mode" class="invalid-feedback"></div>
+              </div>
+            </div>
+            {% for field in key_fields %}
+            <div class="row mb-3">
+              <label for="input-{{ field.id|e('html_attr') }}" class="col-sm-2 col-form-label">{{ field.label|e }}</label>
+              <div class="col-sm-10">
+                <input type="text" name="{{ field.key|e('html_attr') }}" value="" placeholder="{{ field.placeholder|e('html_attr') }}" id="input-{{ field.id|e('html_attr') }}" class="form-control coolpay-key" autocomplete="off" spellcheck="false"/>
+                <div id="help-{{ field.id|e('html_attr') }}" class="form-text">{{ field.help|e }}</div>
+                <div id="error-{{ field.id|e('html_attr') }}" class="invalid-feedback"></div>
+              </div>
+            </div>
+            {% endfor %}
+            <div class="row mb-3">
+              <label for="input-payment-coolpay-merchant-code" class="col-sm-2 col-form-label">{{ entry_merchant_code|e }}</label>
+              <div class="col-sm-10">
+                <input type="text" name="payment_coolpay_merchant_code" value="{{ payment_coolpay_merchant_code|e('html_attr') }}" placeholder="MRC-1234567" id="input-payment-coolpay-merchant-code" class="form-control"/>
+                <div class="form-text">{{ help_merchant_code|e }}</div>
+                <div id="error-payment-coolpay-merchant-code" class="invalid-feedback"></div>
+              </div>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>{{ text_payment|e }}</legend>
+            <div class="row mb-3">
+              <label class="col-sm-2 col-form-label">{{ entry_methods|e }}</label>
+              <div class="col-sm-10">
+                <div id="coolpay-methods">
+                  {% for method in methods %}
+                  <div class="form-check">
+                    <input type="checkbox" name="payment_coolpay_method[]" value="{{ method.id|e('html_attr') }}" id="input-method-{{ method.id|e('html_attr') }}" class="form-check-input"{% if method.checked %} checked{% endif %}/>
+                    <label for="input-method-{{ method.id|e('html_attr') }}" class="form-check-label">{{ method.name|e }}</label>
+                  </div>
+                  {% endfor %}
+                </div>
+                <div id="help-coolpay-methods" class="form-text">{{ help_methods|e }}</div>
+              </div>
+            </div>
+            <div class="row mb-3">
+              <label for="input-payment-coolpay-session-ttl" class="col-sm-2 col-form-label">{{ entry_session_ttl|e }}</label>
+              <div class="col-sm-10">
+                <input type="text" name="payment_coolpay_session_ttl" value="{{ payment_coolpay_session_ttl|e('html_attr') }}" id="input-payment-coolpay-session-ttl" class="form-control"/>
+                <div class="form-text">{{ help_session_ttl|e }}</div>
+                <div id="error-payment-coolpay-session-ttl" class="invalid-feedback"></div>
+              </div>
+            </div>
+            <div class="row mb-3">
+              <label for="input-payment-coolpay-prefix" class="col-sm-2 col-form-label">{{ entry_prefix|e }}</label>
+              <div class="col-sm-10">
+                <input type="text" name="payment_coolpay_prefix" value="{{ payment_coolpay_prefix|e('html_attr') }}" id="input-payment-coolpay-prefix" class="form-control"/>
+                <div class="form-text">{{ help_prefix|e }}</div>
+                <div id="error-payment-coolpay-prefix" class="invalid-feedback"></div>
+              </div>
+            </div>
+            <div class="row mb-3">
+              <label class="col-sm-2 col-form-label">{{ entry_debug|e }}</label>
+              <div class="col-sm-10">
+                <div class="form-check form-switch form-switch-lg">
+                  <input type="hidden" name="payment_coolpay_debug" value="0"/>
+                  <input type="checkbox" name="payment_coolpay_debug" value="1" id="input-payment-coolpay-debug" class="form-check-input"{% if payment_coolpay_debug %} checked{% endif %}/>
+                </div>
+                <div class="form-text">{{ help_debug|e }}</div>
+              </div>
+            </div>
+            <div class="row mb-3">
+              <label for="input-payment-coolpay-sort-order" class="col-sm-2 col-form-label">{{ entry_sort_order|e }}</label>
+              <div class="col-sm-10">
+                <input type="text" name="payment_coolpay_sort_order" value="{{ payment_coolpay_sort_order|e('html_attr') }}" id="input-payment-coolpay-sort-order" class="form-control"/>
+              </div>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>{{ text_order_statuses|e }}</legend>
+            <p class="form-text">{{ help_statuses|e }}</p>
+            {% for field in status_fields %}
+            <div class="row mb-3">
+              <label for="input-{{ field.key|replace({'_': '-'})|e('html_attr') }}" class="col-sm-2 col-form-label">{{ field.label|e }}</label>
+              <div class="col-sm-10">
+                <select name="{{ field.key|e('html_attr') }}" id="input-{{ field.key|replace({'_': '-'})|e('html_attr') }}" class="form-select">
+                  {% for order_status in order_statuses %}
+                  <option value="{{ order_status.order_status_id|e('html_attr') }}"{% if order_status.order_status_id == field.value %} selected{% endif %}>{{ order_status.name|e }}</option>
+                  {% endfor %}
+                </select>
+                <div id="error-{{ field.key|replace({'_': '-'})|e('html_attr') }}" class="invalid-feedback"></div>
+              </div>
+            </div>
+            {% endfor %}
+          </fieldset>
+          <fieldset>
+            <legend>{{ text_urls|e }}</legend>
+            <div class="row mb-3">
+              <label for="input-coolpay-callback-url" class="col-sm-2 col-form-label">{{ entry_callback_url|e }}</label>
+              <div class="col-sm-10">
+                <input type="text" value="{{ callback_url|e('html_attr') }}" id="input-coolpay-callback-url" class="form-control" readonly/>
+                <div class="form-text">{{ help_callback_url|e }}</div>
+              </div>
+            </div>
+            <div class="row mb-3">
+              <label for="input-coolpay-cron-url" class="col-sm-2 col-form-label">{{ entry_cron_url|e }}</label>
+              <div class="col-sm-10">
+                <input type="text" value="{{ cron_url|e('html_attr') }}" id="input-coolpay-cron-url" class="form-control" readonly/>
+                <div class="form-text">{{ help_cron_url|e }}</div>
+              </div>
+            </div>
+          </fieldset>
+        </form>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</div>
+<script type="text/javascript"><!--
+(function () {
+    var form = $('#form-payment');
+    if (!form.length) {
+        return;
+    }
+
+    function text(value) {
+        return $('<div>').text(value).html();
+    }
+
+    function alertBox(type, message) {
+        $('.alert-dismissible').remove();
+        var icon = type === 'success' ? 'fa-circle-check' : 'fa-circle-exclamation';
+        $('#alert').prepend('<div class="alert alert-' + type + ' alert-dismissible"><i class="fa-solid ' + icon + '"></i> ' + text(message) + ' <button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>');
+    }
+
+    function clearErrors() {
+        form.find('.is-invalid').removeClass('is-invalid');
+        form.find('.invalid-feedback').removeClass('d-block').text('');
+    }
+
+    function send(url, button, done) {
+        $.ajax({
+            url: url,
+            type: 'post',
+            data: form.serialize(),
+            dataType: 'json',
+            beforeSend: function () { $(button).button('loading'); },
+            complete: function () { $(button).button('reset'); },
+            success: function (json) {
+                clearErrors();
+                if (typeof json['error'] === 'string') {
+                    alertBox('danger', json['error']);
+                }
+                if (json['error'] && typeof json['error'] === 'object') {
+                    if (json['error']['warning']) {
+                        alertBox('danger', json['error']['warning']);
+                    }
+                    for (var key in json['error']) {
+                        var id = key.replaceAll('_', '-');
+                        $('#input-' + id).addClass('is-invalid');
+                        $('#error-' + id).text(json['error'][key]).addClass('d-block');
+                    }
+                }
+                if (json['success']) {
+                    alertBox('success', json['success']);
+                    done(json);
+                }
+            },
+            error: function (xhr, ajaxOptions, thrownError) {
+                alertBox('danger', thrownError || xhr.statusText);
+            }
+        });
+    }
+
+    form.on('submit', function (e) {
+        e.preventDefault();
+        send('{{ save|e('js') }}', $('#button-coolpay-save'), function (json) {
+            form.find('input.coolpay-key').val('');
+            for (var key in json['hints']) {
+                $('#help-' + key.replaceAll('_', '-')).text(json['hints'][key]);
+            }
+            if (json['mode_info']) {
+                $('#coolpay-mode-info').attr('class', 'alert alert-' + json['mode_info']['type']).find('span').text(json['mode_info']['text']);
+            }
+            $('#input-payment-coolpay-merchant-code').val(json['merchant_code']);
+        });
+    });
+
+    $('#button-coolpay-test').on('click', function () {
+        send('{{ test|e('js') }}', this, function (json) {
+            var html = '';
+            for (var i = 0; i < json['methods'].length; i++) {
+                var method = json['methods'][i];
+                var id = 'input-method-' + text(method['id']);
+                html += '<div class="form-check"><input type="checkbox" name="payment_coolpay_method[]" value="' + text(method['id']) + '" id="' + id + '" class="form-check-input"' + (method['checked'] ? ' checked' : '') + '/>';
+                html += ' <label for="' + id + '" class="form-check-label">' + text(method['name']) + '</label></div>';
+            }
+            $('#coolpay-methods').html(html);
+            $('#help-coolpay-methods').text(json['help_methods']);
+        });
+    });
+})();
+//--></script>
+{{ footer }}

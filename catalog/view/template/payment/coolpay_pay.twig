@@ -1,0 +1,45 @@
+{# CoolPay for OpenCart: payment page that opens the CoolPay popup. Breadcrumb texts come from language files and may hold an icon, as in the core templates. #}
+{{ header }}
+<div id="coolpay-pay-page" class="container">
+  <ul class="breadcrumb">
+    {% for breadcrumb in breadcrumbs %}
+    <li class="breadcrumb-item">{% if breadcrumb.href %}<a href="{{ breadcrumb.href|e('html_attr') }}">{{ breadcrumb.text }}</a>{% else %}{{ breadcrumb.text }}{% endif %}</li>
+    {% endfor %}
+  </ul>
+  <div class="row">{{ column_left }}
+    <div id="content" class="col">{{ content_top }}
+      <h1>{{ heading_title|e }}</h1>
+      <section id="coolpay-pay" class="coolpay-pay card"
+        data-token="{{ token|e('html_attr') }}"
+        data-confirm-url="{{ result_url|e('html_attr') }}"
+        data-status-url="{{ status_url|e('html_attr') }}"
+        data-state="{{ state.state|e('html_attr') }}"
+        data-msg-opening="{{ text_opening|e('html_attr') }}"
+        data-msg-closed="{{ text_closed|e('html_attr') }}"
+        data-msg-paid="{{ text_paid_redirect|e('html_attr') }}"
+        data-msg-error="{{ text_popup_error|e('html_attr') }}"
+        data-msg-expired="{{ text_expired_reload|e('html_attr') }}">
+        <div class="card-body">
+          <dl class="coolpay-pay__summary">
+            <dt>{{ text_order|e }}</dt>
+            <dd>#{{ order_id|e }}</dd>
+            <dt>{{ text_total|e }}</dt>
+            <dd class="coolpay-pay__total">{{ total|e }}</dd>
+          </dl>
+          {% if state.state == 'awaiting' and token %}
+          <p class="coolpay-pay__hint">{{ text_hint|e }}</p>
+          <p id="coolpay-pay-message" class="coolpay-pay__message" role="status" aria-live="polite"></p>
+          <button type="button" id="coolpay-pay-button" class="btn btn-primary coolpay-pay__button">{{ button_pay|e }}</button>
+          {% elseif state.state == 'awaiting' %}
+          <div class="alert alert-warning" role="alert">{{ error|e }}</div>
+          <a class="btn btn-primary" href="{{ retry_url|e('html_attr') }}">{{ button_try_again|e }}</a>
+          {% else %}
+          <div class="alert {% if state.state == 'cancelled' %}alert-danger{% else %}alert-info{% endif %}" role="status">{{ state.message|e }}</div>
+          {% endif %}
+          <p class="coolpay-pay__secured">{{ text_secured|e }}</p>
+        </div>
+      </section>
+      {{ content_bottom }}</div>
+    {{ column_right }}</div>
+</div>
+{{ footer }}

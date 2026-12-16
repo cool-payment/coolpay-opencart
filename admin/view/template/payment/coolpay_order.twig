@@ -1,0 +1,23 @@
+{# CoolPay for OpenCart: CoolPay tab on the admin order page. #}
+<div id="coolpay-admin-order">
+  <table class="table table-sm">
+    <tbody>
+      <tr><th class="w-25">{{ text_merchant_ref|e }}</th><td>{{ row.merchant_ref|e }}</td></tr>
+      <tr><th>{{ text_amount|e }}</th><td>{{ amount|e }}</td></tr>
+      <tr><th>{{ text_paid_reference|e }}</th><td id="coolpay-paid-reference">{% if row.paid_reference %}{{ row.paid_reference|e }}{% if row.paid_method %} ({{ row.paid_method|e }}){% endif %}{% else %}{{ text_none|e }}{% endif %}</td></tr>
+      {% if row.hold_reference %}<tr><th>{{ text_held_payment|e }}</th><td>{{ row.hold_reference|e }}</td></tr>{% endif %}
+      <tr><th>{{ text_session|e }}</th><td>{% if row.session_id %}{{ row.session_id|e }} ({{ row.session_mode|e }}), {{ text_until|e }} {{ session_expires|e }}{% else %}{{ text_none|e }}{% endif %}</td></tr>
+    </tbody>
+  </table>
+  {% if events %}
+  <h3 class="h6">{{ text_events|e }}</h3>
+  <table class="table table-sm table-bordered">
+    <thead><tr><th>{{ entry_time|e }}</th><th>{{ entry_reference|e }}</th><th>{{ entry_event_status|e }}</th><th>{{ entry_source|e }}</th><th>{{ entry_result|e }}</th></tr></thead>
+    <tbody>
+      {% for event in events %}
+      <tr><td>{{ event.date_added|e }}</td><td>{{ event.reference|e }}</td><td>{{ event.status|e }}</td><td>{{ event.source|e }}</td><td>{{ event.action|e }} / {{ event.reason|e }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
