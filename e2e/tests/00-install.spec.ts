@@ -40,6 +40,8 @@ async function removeEarlierInstall(page: Page, token: string): Promise<void> {
   if (state.installId) await adminAction(page, adminUrl('marketplace/installer.delete', token, `extension_install_id=${state.installId}`));
   state = installState();
   expect(state).toEqual({ installId: 0, installed: 0, payment: false });
+  // Uninstalling the payment extension also removed its maintenance-mode startup.
+  expect(ocJson<{ n: number }>(`echo json_encode(['n' => (int) value($db, "SELECT COUNT(*) FROM {$p}startup WHERE code = 'coolpay'")]);`).n).toBe(0);
   expect(fs.existsSync(path.join(SHOP_DIR, 'extension/coolpay'))).toBeFalsy();
 }
 
@@ -70,17 +72,20 @@ test('the extension zip installs through the OpenCart installer and connects to 
   const edit = page.locator('#extension a.btn-primary[href*="extension/coolpay/payment/coolpay"]');
   await expect(edit).toBeVisible();
 
-  const installed = ocJson<{ status: string; tables: number; cron: string; prefix: string }>(`
+  const installed = ocJson<{ status: string; tables: number; cron: string; prefix: string; startup: Record<string, unknown>[] }>(`
     $id = (int) value($db, "SELECT value FROM {$p}setting WHERE \`key\` = 'payment_coolpay_awaiting_status_id'");
     echo json_encode([
       'status' => (string) value($db, "SELECT name FROM {$p}order_status WHERE order_status_id = $id"),
-      'tables' => (int) value($db, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN ('{$p}coolpay_order', '{$p}coolpay_event')"),
+      'tables' => (int) value($db, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN ('{$p}coolpay_order', '{$p}coolpay_session', '{$p}coolpay_event')"),
+      'startup' => rows($db, "SELECT action, status FROM {$p}startup WHERE code = 'coolpay'"),
       'cron' => (string) value($db, "SELECT value FROM {$p}setting WHERE \`key\` = 'payment_coolpay_cron_token'"),
       'prefix' => (string) value($db, "SELECT value FROM {$p}setting WHERE \`key\` = 'payment_coolpay_prefix'"),
     ]);
   `);
   expect(installed.status).toBe('Menunggu pembayaran CoolPay');
-  expect(installed.tables).toBe(2);
+  expect(installed.tables).toBe(3);
+  // The catalog startup that keeps the callback and cron routes open in maintenance mode.
+  expect(installed.startup).toEqual([{ action: 'catalog/extension/coolpay/startup/coolpay', status: 1 }]);
   expect(installed.cron).toMatch(/^[a-f0-9]{40}$/);
   expect(installed.prefix).toBe('OC-');
 

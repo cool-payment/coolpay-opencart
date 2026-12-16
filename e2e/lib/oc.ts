@@ -1,4 +1,4 @@
-import { expect, type FrameLocator, type Page } from '@playwright/test';
+import { expect, type APIRequestContext, type FrameLocator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { admin, customer, PHP, SHOP_DIR, shot, SITE_URL } from './env';
@@ -32,6 +32,7 @@ export interface OrderInfo {
   paymentMethod: { name: string; code: string };
   history: HistoryEntry[];
   coolpay: Record<string, any> | null;
+  sessions: { session_id: string; mode: string; amount: number; expires_at: number; attempt: number; status: string }[];
   events: Record<string, any>[];
   states: { awaiting: number; paid: number; cancelled: number; hold: number };
 }
@@ -47,6 +48,7 @@ export function order(id: number): OrderInfo {
     $history = rows($db, "SELECT order_status_id AS status, comment, notify FROM {$p}order_history WHERE order_id = $id ORDER BY order_history_id");
     $row = rows($db, "SELECT * FROM {$p}coolpay_order WHERE order_id = $id");
     $events = rows($db, "SELECT reference, status, event, amount, method, action, reason, source FROM {$p}coolpay_event WHERE order_id = $id ORDER BY coolpay_event_id");
+    $sessions = rows($db, "SELECT session_id, mode, amount, expires_at, attempt, status FROM {$p}coolpay_session WHERE order_id = $id ORDER BY coolpay_session_id");
     $method = json_decode((string) $o['payment_method'], true) ?: [];
     echo json_encode([
       'id' => (int) $o['order_id'],
@@ -58,6 +60,7 @@ export function order(id: number): OrderInfo {
       'paymentMethod' => ['name' => (string) ($method['name'] ?? ''), 'code' => (string) ($method['code'] ?? '')],
       'history' => $history,
       'coolpay' => $row[0] ?? null,
+      'sessions' => $sessions,
       'events' => $events,
       'states' => [
         'awaiting' => $setting('payment_coolpay_awaiting_status_id'),
@@ -67,6 +70,73 @@ export function order(id: number): OrderInfo {
       ],
     ]);
   `);
+}
+
+/**
+ * Moves the stored end time of sessions of the order into the past (all of them, or the given ones), as if their
+ * payment time had run out. CoolPay itself still has them open; the status check then confirms there is no payment.
+ */
+export function ageSessions(id: number, sessionIds?: string[], secondsAgo = 7200): void {
+  ocJson(`
+    $id = ${Number(id)};
+    $ids = json_decode(${JSON.stringify(JSON.stringify(sessionIds ?? null))}, true);
+    $past = time() - ${Number(secondsAgo)};
+    foreach (rows($db, "SELECT session_id FROM {$p}coolpay_session WHERE order_id = $id") as $s) {
+      if ($ids === null || in_array($s['session_id'], $ids, true)) {
+        $sid = $db->real_escape_string($s['session_id']);
+        $db->query("UPDATE {$p}coolpay_session SET expires_at = $past WHERE order_id = $id AND session_id = '$sid'");
+        $db->query("UPDATE {$p}coolpay_order SET session_expires_at = $past WHERE order_id = $id AND session_id = '$sid'");
+      }
+    }
+    $db->query("UPDATE {$p}coolpay_order SET last_checked_at = NULL WHERE order_id = $id");
+    echo json_encode(['ok' => true]);
+  `);
+}
+
+/** Lets the next status check of the order run now (one check per order every 10 seconds). */
+export function allowStatusCheck(id: number): void {
+  ocJson(`$db->query("UPDATE {$p}coolpay_order SET last_checked_at = NULL WHERE order_id = ${Number(id)}"); echo json_encode(['ok' => true]);`);
+}
+
+/**
+ * Makes the shop refuse every callback (401), as a firewall that blocks CoolPay would: the sandbox callback secret
+ * is swapped for a random one. The real secret is kept in the shop database (never in the test output) and put
+ * back by unblockCallbacks(). CoolPay retries the refused callbacks with its backoff.
+ */
+export function blockCallbacks(): void {
+  ocJson(`
+    $key = 'payment_coolpay_test_callback_secret';
+    if ((string) value($db, "SELECT value FROM {$p}setting WHERE store_id = 0 AND code = 'coolpay_e2e' AND \`key\` = 'coolpay_e2e_secret_backup'") === '') {
+      $db->query("INSERT INTO {$p}setting (store_id, code, \`key\`, value, serialized) SELECT 0, 'coolpay_e2e', 'coolpay_e2e_secret_backup', value, 0 FROM {$p}setting WHERE store_id = 0 AND \`key\` = '$key'");
+    }
+    $fake = 'cp_test_whsec_' . bin2hex(random_bytes(18));
+    $db->query("UPDATE {$p}setting SET value = '$fake' WHERE store_id = 0 AND \`key\` = '$key'");
+    echo json_encode(['ok' => true]);
+  `);
+}
+
+export function unblockCallbacks(): void {
+  ocJson(`
+    $backup = (string) value($db, "SELECT value FROM {$p}setting WHERE store_id = 0 AND code = 'coolpay_e2e' AND \`key\` = 'coolpay_e2e_secret_backup'");
+    if ($backup !== '') {
+      $db->query("UPDATE {$p}setting SET value = '" . $db->real_escape_string($backup) . "' WHERE store_id = 0 AND \`key\` = 'payment_coolpay_test_callback_secret'");
+      $db->query("DELETE FROM {$p}setting WHERE code = 'coolpay_e2e'");
+    }
+    echo json_encode(['ok' => $backup !== '']);
+  `);
+}
+
+export function cronToken(): string {
+  return setting('payment_coolpay_cron_token');
+}
+
+export const CRON = '/index.php?route=extension/coolpay/payment/coolpay.cron&token=';
+
+/** Calls the status check cron URL, as the shop's cron job does. */
+export async function runCron(request: APIRequestContext): Promise<Record<string, number>> {
+  const res = await request.get(CRON + cronToken());
+  expect(res.status()).toBe(200);
+  return res.json();
 }
 
 /** Polls the database until the order is in the expected status. */
