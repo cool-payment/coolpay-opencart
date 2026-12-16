@@ -1,0 +1,158 @@
+<?php
+
+declare(strict_types=1);
+
+namespace CoolPay\OpenCart\Tests\Support;
+
+use CoolPay\OpenCart\OrderSnapshot;
+use CoolPay\OpenCart\OrderStore;
+use CoolPay\OpenCart\PaymentEvent;
+
+/**
+ * In-memory OrderStore that behaves like the OpenCart one: an order row with a state, a paid
+ * reference claimed atomically, an order history (state + comment per entry), and a (reference, status) event log.
+ */
+final class FakeOrderStore implements OrderStore
+{
+    /** @var array<int, array{merchant_ref: string, state: string, amount: int, paid_reference: ?string, hold_reference: ?string}> */
+    public $orders = [];
+
+    /** @var array<int, list<string>> every comment written to an order, in order */
+    public $notes = [];
+
+    /** @var array<int, list<array{state: string, comment: string}>> order history entries, like oc_order_history */
+    public $history = [];
+
+    /** @var array<string, array{order_id: int, action: string, reason: string}> */
+    public $events = [];
+
+    /** @var list<string> */
+    public $calls = [];
+
+    /** @var bool */
+    public $lockAvailable = true;
+
+    /** @var int */
+    public $locks = 0;
+
+    /** @var callable|null runs inside markPaid() before the claim, to simulate a concurrent request */
+    public $beforeClaim;
+
+    public function addOrder(int $orderId, string $merchantRef, int $amount, string $state = OrderSnapshot::STATE_AWAITING): void
+    {
+        $this->orders[$orderId] = [
+            'merchant_ref' => $merchantRef,
+            'state' => $state,
+            'amount' => $amount,
+            'paid_reference' => null,
+            'hold_reference' => null,
+        ];
+    }
+
+    public function findOrderId(string $merchantRef): ?int
+    {
+        foreach ($this->orders as $id => $order) {
+            if ($order['merchant_ref'] === $merchantRef) {
+                return $id;
+            }
+        }
+
+        return null;
+    }
+
+    public function lock(int $orderId): bool
+    {
+        if (!$this->lockAvailable) {
+            return false;
+        }
+        ++$this->locks;
+
+        return true;
+    }
+
+    public function unlock(int $orderId): void
+    {
+        --$this->locks;
+    }
+
+    public function snapshot(int $orderId): OrderSnapshot
+    {
+        $order = $this->orders[$orderId];
+
+        return new OrderSnapshot($orderId, $order['merchant_ref'], $order['state'], $order['amount'], $order['paid_reference']);
+    }
+
+    public function isProcessed(int $orderId, string $reference, string $status): bool
+    {
+        return isset($this->events[$orderId . '|' . $reference . '|' . $status]);
+    }
+
+    public function recordEvent(int $orderId, PaymentEvent $event, string $action, string $reason): void
+    {
+        $this->events[$orderId . '|' . $event->reference . '|' . $event->status] = ['order_id' => $orderId, 'action' => $action, 'reason' => $reason];
+    }
+
+    public function markPaid(int $orderId, PaymentEvent $event, ?string $note): bool
+    {
+        if ($this->beforeClaim !== null) {
+            ($this->beforeClaim)($this);
+        }
+        if (!$this->claim($orderId, $event->reference)) {
+            return false;
+        }
+        $this->setState($orderId, OrderSnapshot::STATE_PAID, $note);
+        $this->calls[] = 'markPaid:' . $event->reference;
+
+        return true;
+    }
+
+    public function recordPayment(int $orderId, PaymentEvent $event): bool
+    {
+        $this->calls[] = 'recordPayment:' . $event->reference;
+
+        return $this->claim($orderId, $event->reference);
+    }
+
+    public function hold(int $orderId, PaymentEvent $event, bool $changeState, ?string $note): void
+    {
+        $this->orders[$orderId]['hold_reference'] = $event->reference;
+        if ($changeState) {
+            $this->setState($orderId, OrderSnapshot::STATE_HOLD, $note);
+        } elseif ($note !== null) {
+            $this->addNote($orderId, $note);
+        }
+        $this->calls[] = 'hold:' . $event->reference . ($changeState ? '' : ':note-only');
+    }
+
+    public function cancel(int $orderId, ?string $note): void
+    {
+        $this->setState($orderId, OrderSnapshot::STATE_CANCELLED, $note);
+        $this->calls[] = 'cancel';
+    }
+
+    public function addNote(int $orderId, string $note): void
+    {
+        $this->notes[$orderId][] = $note;
+        $this->history[$orderId][] = ['state' => $this->orders[$orderId]['state'], 'comment' => $note];
+    }
+
+    private function setState(int $orderId, string $state, ?string $note): void
+    {
+        $this->orders[$orderId]['state'] = $state;
+        if ($note !== null) {
+            $this->notes[$orderId][] = $note;
+        }
+        $this->history[$orderId][] = ['state' => $state, 'comment' => (string) $note];
+    }
+
+    private function claim(int $orderId, string $reference): bool
+    {
+        $current = $this->orders[$orderId]['paid_reference'];
+        if ($current !== null && $current !== $reference) {
+            return false;
+        }
+        $this->orders[$orderId]['paid_reference'] = $reference;
+
+        return true;
+    }
+}

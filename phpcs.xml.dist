@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<ruleset name="coolpay-opencart">
+    <description>PHP 8.0+ compatibility (OpenCart 4.1 needs PHP 8.0) and PSR-12 for the extension.</description>
+
+    <config name="testVersion" value="8.0-"/>
+
+    <arg name="extensions" value="php"/>
+    <arg name="colors"/>
+    <arg value="sp"/>
+
+    <file>admin</file>
+    <file>catalog</file>
+    <file>system/library/coolpay</file>
+    <file>tests</file>
+    <file>bin</file>
+
+    <!-- Language files are plain $_[...] arrays, as OpenCart reads them. -->
+    <exclude-pattern>*/language/*</exclude-pattern>
+
+    <rule ref="PHPCompatibility"/>
+
+    <rule ref="PSR12">
+        <exclude name="Generic.Files.LineLength"/>
+    </rule>
+</ruleset>
