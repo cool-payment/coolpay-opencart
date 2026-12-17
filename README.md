@@ -35,7 +35,7 @@ Ekstensi memasang file ke `extension/coolpay/`. Bahasa yang disertakan: Inggris 
 | URL callback | Hanya dibaca. Salin ke Dashboard CoolPay, menu Integrasi, **URL callback**. |
 | URL cek status (cron) | Hanya dibaca. **Wajib dipasang**, lihat bagian "Cron cek status". |
 
-**Satu akun CoolPay untuk satu toko.** Toko kedua, atau salinan staging toko ini, perlu akun CoolPay sendiri, atau paling tidak awalan nomor pesanan sendiri. Tanpa itu kedua toko mengirim nomor pesanan yang sama (`OC-12`) ke satu akun, dan callback satu toko bisa sampai ke pesanan toko lain. Halaman pengaturan memberi peringatan bila toko berjalan di alamat lain dari alamat saat sesi pembayaran pertamanya dibuat (salinan staging atau kloning); simpan pengaturan sekali bila toko memang pindah alamat.
+**Satu akun CoolPay untuk satu toko.** Toko kedua, atau salinan staging toko ini, perlu akun CoolPay sendiri, atau paling tidak awalan nomor pesanan sendiri. Tanpa itu kedua toko mengirim nomor pesanan yang sama (`OC-12`) ke satu akun, dan callback satu toko bisa sampai ke pesanan toko lain. Halaman pengaturan memberi peringatan bila toko berjalan di alamat lain dari alamat saat sesi pembayaran pertamanya dibuat (salinan staging atau kloning). Menyimpan pengaturan tidak menghapus peringatan itu. Bila toko memang pindah alamat, tekan **Toko ini memang pindah ke alamat ini, bukan salinan** di peringatan itu; hanya tombol itu yang mencatat alamat baru.
 
 **Folder log.** Pada pemasangan bawaan, folder `system/storage/` berada di dalam folder web, jadi `coolpay.log` (seperti `error.log` OpenCart sendiri) bisa dibuka dari internet. Isinya tidak memuat rahasia, tetapi ikuti saran OpenCart di halaman admin untuk memindahkan folder storage ke luar folder web.
 
