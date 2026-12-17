@@ -10,6 +10,7 @@
 
 namespace CoolPay\OpenCart\Adapter;
 
+use CoolPay\OpenCart\CheckoutSession;
 use CoolPay\OpenCart\OrderSnapshot;
 use CoolPay\OpenCart\OrderStore;
 use CoolPay\OpenCart\OrderUnavailableException;
@@ -18,7 +19,12 @@ use CoolPay\OpenCart\PaymentEvent;
 /**
  * OrderStore on OpenCart orders. Status changes and notes go through the catalog checkout/order model
  * addHistory(), so stock, coupons, and order e-mails work as for any other payment method. CoolPay notes are
- * history comments that do not notify the customer (staff only).
+ * history comments that do not notify the customer (staff only), so a callback, status check, or cron run sends no
+ * e-mail: OpenCart's order e-mails (mail/order, mail/order.alert) only go out for a new order (status 0 to another)
+ * or with notify on.
+ *
+ * The OpenCart model calls run with database errors reported as exceptions (Repository::strict()), so a database
+ * fault is never read as "order deleted" or "status unchanged".
  */
 final class OpenCartOrderStore implements OrderStore
 {
@@ -63,7 +69,7 @@ final class OpenCartOrderStore implements OrderStore
         if ($row === null) {
             throw new OrderUnavailableException('the CoolPay row of the order no longer exists.');
         }
-        $order = $this->orders->getOrder($orderId);
+        $order = $this->order($orderId);
         if (!$order) {
             // Deleted in the admin: a permanent condition, answered 200 so CoolPay stops retrying.
             throw new OrderUnavailableException('the order no longer exists in OpenCart.');
@@ -90,6 +96,26 @@ final class OpenCartOrderStore implements OrderStore
         return $this->repository->sessions($orderId);
     }
 
+    public function addSession(int $orderId, CheckoutSession $session): void
+    {
+        $this->repository->addSession($orderId, $session);
+    }
+
+    public function storeSession(int $orderId, CheckoutSession $session, string $token): void
+    {
+        $this->repository->storeSession($orderId, $session, $token);
+    }
+
+    public function currentSessionId(int $orderId): ?string
+    {
+        return $this->repository->currentSessionId($orderId);
+    }
+
+    public function hasEventStatus(int $orderId, string $status): bool
+    {
+        return $this->repository->hasEventStatus($orderId, $status);
+    }
+
     public function setSessionStatus(int $orderId, string $sessionId, string $status): void
     {
         $this->repository->setSessionStatus($orderId, $sessionId, $status);
@@ -112,7 +138,7 @@ final class OpenCartOrderStore implements OrderStore
         }
         $this->setTransactionId($orderId, $event->reference);
         if ($this->currentStatusId($orderId) !== $this->statusIds['paid']) {
-            $this->orders->addHistory($orderId, $this->statusIds['paid'], (string) $note, false);
+            $this->addHistory($orderId, $this->statusIds['paid'], (string) $note);
         } elseif ($note !== null) {
             $this->addNote($orderId, $note);
         }
@@ -134,7 +160,7 @@ final class OpenCartOrderStore implements OrderStore
     {
         $this->repository->setHoldReference($orderId, $event->reference);
         if ($changeState && $this->currentStatusId($orderId) !== $this->statusIds['hold']) {
-            $this->orders->addHistory($orderId, $this->statusIds['hold'], (string) $note, false);
+            $this->addHistory($orderId, $this->statusIds['hold'], (string) $note);
         } elseif ($note !== null) {
             $this->addNote($orderId, $note);
         }
@@ -143,7 +169,7 @@ final class OpenCartOrderStore implements OrderStore
     public function cancel(int $orderId, ?string $note): void
     {
         if ($this->currentStatusId($orderId) === $this->statusIds['awaiting']) {
-            $this->orders->addHistory($orderId, $this->statusIds['cancelled'], (string) $note, false);
+            $this->addHistory($orderId, $this->statusIds['cancelled'], (string) $note);
         } elseif ($note !== null) {
             $this->addNote($orderId, $note);
         }
@@ -152,7 +178,7 @@ final class OpenCartOrderStore implements OrderStore
     public function addNote(int $orderId, string $note): void
     {
         // An order history entry that keeps the current status; notify = false keeps it off the customer's page.
-        $this->orders->addHistory($orderId, $this->currentStatusId($orderId), $note, false);
+        $this->addHistory($orderId, $this->currentStatusId($orderId), $note);
     }
 
     public function stateOf(int $statusId): string
@@ -175,9 +201,27 @@ final class OpenCartOrderStore implements OrderStore
 
     private function currentStatusId(int $orderId): int
     {
-        $order = $this->orders->getOrder($orderId);
+        $order = $this->order($orderId);
 
         return $order ? (int) $order['order_status_id'] : 0;
+    }
+
+    /**
+     * @return array<string, mixed> empty when the order does not exist
+     */
+    private function order(int $orderId): array
+    {
+        return (array) $this->repository->strict(function () use ($orderId) {
+            return $this->orders->getOrder($orderId);
+        });
+    }
+
+    /** notify = false: a staff-visible history entry, no customer e-mail. */
+    private function addHistory(int $orderId, int $statusId, string $comment): void
+    {
+        $this->repository->strict(function () use ($orderId, $statusId, $comment): void {
+            $this->orders->addHistory($orderId, $statusId, $comment, false);
+        });
     }
 
     /**
@@ -186,9 +230,11 @@ final class OpenCartOrderStore implements OrderStore
      */
     private function setTransactionId(int $orderId, string $reference): void
     {
-        $order = $this->orders->getOrder($orderId);
+        $order = $this->order($orderId);
         if ($order && (string) ($order['transaction_id'] ?? '') === '') {
-            $this->orders->editTransactionId($orderId, $reference);
+            $this->repository->strict(function () use ($orderId, $reference): void {
+                $this->orders->editTransactionId($orderId, $reference);
+            });
         }
     }
 }

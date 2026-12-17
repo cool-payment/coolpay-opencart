@@ -12,6 +12,7 @@ namespace Opencart\Catalog\Controller\Extension\Coolpay\Payment;
 
 use CoolPay\Client;
 use CoolPay\Exception\CoolPayException;
+use CoolPay\OpenCart\Adapter\DatabaseException;
 use CoolPay\OpenCart\Adapter\Extension;
 use CoolPay\OpenCart\Adapter\OrderMapper;
 use CoolPay\OpenCart\CallbackHandler;
@@ -99,10 +100,16 @@ class Coolpay extends \Opencart\System\Engine\Controller
             $merchantRef = $coolpay->settings()->merchantRef($orderId);
             // Idempotent: a second confirm of the same order keeps its row. False when the merchant_ref is already
             // taken by another order (never silently dropped).
-            $created = $repository->create($orderId, (int) $order['store_id'], $merchantRef, bin2hex(random_bytes(20)), $amount);
-            $row = $created ? $repository->findByOrderId($orderId) : null;
+            try {
+                $created = $repository->create($orderId, (int) $order['store_id'], $merchantRef, bin2hex(random_bytes(20)), $amount);
+                $row = $created ? $repository->findByOrderId($orderId) : null;
+                $problem = 'merchant_ref ' . $merchantRef . ' is already used by another order';
+            } catch (DatabaseException $e) {
+                $row = null;
+                $problem = $e->getMessage();
+            }
             if ($row === null) {
-                $coolpay->logger()->error(sprintf('Order %d could not be registered for CoolPay: merchant_ref %s is already used by another order.', $orderId, $merchantRef), $orderId);
+                $coolpay->logger()->error(sprintf('Order %d could not be registered for CoolPay: %s.', $orderId, $problem), $orderId);
                 $json['error'] = $this->language->get('error_session');
             } else {
                 if ($currentStatus === 0) {
@@ -161,11 +168,13 @@ class Coolpay extends \Opencart\System\Engine\Controller
                     );
                     $session = $coolpay->sessionService($this->model_checkout_order)->ensure($orderData);
                     if ($session === null) {
-                        // A stored session was paid meanwhile (its callback had not arrived yet).
+                        // The order no longer awaits payment: a stored session was paid (its callback had not
+                        // arrived yet), or the order changed while the new session was made. Show its real state.
                         $this->response->redirect($this->pageUrl('result', $orderId, (string) $row['access_key']));
 
                         return;
                     }
+                    $this->rememberStoreUrl();
                     $data['token'] = $session['token'];
                 } catch (CoolPayException $e) {
                     $coolpay->logger()->error('Checkout session for order ' . $orderId . ' failed: ' . $e->getMessage(), $orderId);
@@ -507,6 +516,18 @@ class Coolpay extends \Opencart\System\Engine\Controller
         $this->response->addHeader('Content-Type: application/json; charset=utf-8');
         $this->response->addHeader('Cache-Control: no-store');
         $this->response->setOutput((string) json_encode($body));
+    }
+
+    /**
+     * Records the store address with its first checkout session; the settings page warns when the store later runs
+     * at another address (a staging copy or clone that shares the prefix and keys).
+     */
+    private function rememberStoreUrl(): void
+    {
+        if ((string) $this->config->get(Extension::KEY_STORE_URL) === '' && defined('HTTP_SERVER')) {
+            $this->saveSettingValue(Extension::KEY_STORE_URL, (string) constant('HTTP_SERVER'));
+            $this->config->set(Extension::KEY_STORE_URL, (string) constant('HTTP_SERVER'));
+        }
     }
 
     private function saveSettingValue(string $key, string $value): void

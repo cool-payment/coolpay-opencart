@@ -65,7 +65,7 @@ class Coolpay extends \Opencart\System\Engine\Controller
             ['id' => Settings::MODE_LIVE, 'name' => $this->language->get('text_mode_live')],
         ];
         $data['mode_info'] = $this->modeInfo($settings);
-        $data['warnings'] = array_values(array_filter([$this->cronWarning(), $this->merchantCodeWarning($settings)]));
+        $data['warnings'] = array_values(array_filter([$this->cronWarning(), $this->merchantCodeWarning($settings), $this->storeCopyWarning()]));
         $data['key_fields'] = $this->keyFields($settings);
         $data['payment_coolpay_status'] = (int) $this->config->get(Extension::KEY_STATUS);
         $data['payment_coolpay_merchant_code'] = $settings->merchantCode();
@@ -182,6 +182,8 @@ class Coolpay extends \Opencart\System\Engine\Controller
             Extension::KEY_CANCELLED_STATUS => (int) $post[Extension::KEY_CANCELLED_STATUS],
             Extension::KEY_HOLD_STATUS => (int) $post[Extension::KEY_HOLD_STATUS],
             Extension::KEY_SORT_ORDER => (string) (int) ($post[Extension::KEY_SORT_ORDER] ?? 0),
+            // Saving the settings at this address confirms it (a moved store, or a copy with its own prefix or keys).
+            Extension::KEY_STORE_URL => $this->storeUrl(),
         ]);
         $this->model_setting_setting->editSetting(Extension::CODE, $values);
 
@@ -408,6 +410,28 @@ class Coolpay extends \Opencart\System\Engine\Controller
         }
 
         return '';
+    }
+
+    /** The catalog address of this store, as the admin knows it. */
+    private function storeUrl(): string
+    {
+        return defined('HTTP_CATALOG') ? (string) constant('HTTP_CATALOG') : '';
+    }
+
+    /**
+     * A warning when this store runs at another address than where its first checkout session was made: a staging
+     * copy or clone shares the order number prefix and keys of the original, so its order numbers can collide in the
+     * same CoolPay account. Saving the settings records the current address.
+     */
+    private function storeCopyWarning(): string
+    {
+        $recorded = (string) $this->config->get(Extension::KEY_STORE_URL);
+        $current = $this->storeUrl();
+        if ($recorded === '' || $current === '' || Extension::sameStoreUrl($recorded, $current)) {
+            return '';
+        }
+
+        return sprintf($this->language->get('text_store_copy'), $current, $recorded);
     }
 
     /** The notice left by a verified callback whose merchant code differs from the learnt one. */

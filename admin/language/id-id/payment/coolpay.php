@@ -31,6 +31,7 @@ $_['text_events']                   = 'Riwayat pembayaran';
 $_['text_none']                     = '-';
 $_['text_cron_never']               = 'Cron cek status belum pernah berjalan. Pasang cron (lihat URL cek status (cron) di bawah). Tanpa cron, pesanan yang callback-nya tidak sampai tetap belum lunas, dan pesanan yang tidak dibayar tidak pernah dibatalkan.';
 $_['text_cron_stale']               = 'Cron cek status terakhir berjalan pada %s, lebih dari satu jam lalu. Periksa cron di server Anda.';
+$_['text_store_copy']               = 'Toko ini sekarang berjalan di %s, tetapi sesi pembayaran CoolPay pertamanya dibuat di %s. Bila ini salinan toko (staging, uji coba, atau kloning), salinan ini memakai awalan nomor pesanan dan kunci yang sama dengan toko asli, sehingga nomor pesanannya bisa bentrok dengan nomor pesanan toko asli di akun CoolPay yang sama. Beri salinan ini awalan nomor pesanan sendiri atau akun CoolPay sendiri. Bila toko memang pindah alamat, simpan pengaturan sekali untuk mencatat alamat baru.';
 $_['text_merchant_code_notice']     = 'Callback %s pada %s membawa kode merchant %s, padahal toko ini mencatat kode merchant %s. Pembayaran tetap diproses karena tanda tangannya sah. Pastikan toko ini dan akun CoolPay pemilik kunci memang sama. Bila Anda pindah akun, simpan ulang kunci yang baru.';
 
 // Entry

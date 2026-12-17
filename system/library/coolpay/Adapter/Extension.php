@@ -14,6 +14,7 @@ use CoolPay\Client;
 use CoolPay\OpenCart\Logger;
 use CoolPay\OpenCart\PaymentProcessor;
 use CoolPay\OpenCart\SessionCreator;
+use CoolPay\OpenCart\SessionRecorder;
 use CoolPay\OpenCart\Settings;
 use CoolPay\OpenCart\StatusChecker;
 
@@ -47,6 +48,8 @@ final class Extension
     public const KEY_CRON_TOKEN = 'payment_coolpay_cron_token';
     public const KEY_CRON_LAST_RUN = 'payment_coolpay_cron_last_run';
     public const KEY_MERCHANT_CODE_NOTICE = 'payment_coolpay_merchant_code_notice';
+    /** The store address when its first checkout session was made: a copy of the store at another address is warned. */
+    public const KEY_STORE_URL = 'payment_coolpay_store_url';
 
     /** The settings page warns when the status check cron has not run for longer than this. */
     public const CRON_STALE_SECONDS = 3600;
@@ -197,7 +200,24 @@ final class Extension
             return $client->checkoutSessions->create($params, ['idempotency_key' => $key]);
         }, $this->logger());
 
-        return new SessionService($creator, $this->repository(), $this->settings(), $this->logger(), $this->statusChecker($orderModel, true));
+        return new SessionService(
+            $creator,
+            $this->repository(),
+            $this->settings(),
+            $this->logger(),
+            $this->statusChecker($orderModel, true),
+            new SessionRecorder($this->orderStore($orderModel), $this->logger())
+        );
+    }
+
+    /** Scheme, letter case and a trailing slash do not make another store. */
+    public static function sameStoreUrl(string $a, string $b): bool
+    {
+        $plain = static function (string $url): string {
+            return rtrim(strtolower((string) preg_replace('#^[a-z][a-z0-9+.-]*://#i', '', trim($url, " \t\n\r\0\x0B"))), '/');
+        };
+
+        return $plain($a) === $plain($b);
     }
 
     /**

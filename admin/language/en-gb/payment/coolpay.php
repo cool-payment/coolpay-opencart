@@ -31,6 +31,7 @@ $_['text_events']                   = 'Payment events';
 $_['text_none']                     = '-';
 $_['text_cron_never']               = 'The status check cron has not run yet. Set it up (see Status check URL (cron) below): without it, orders whose callback did not arrive stay unpaid, and unpaid orders are never cancelled.';
 $_['text_cron_stale']               = 'The status check cron last ran at %s, more than an hour ago. Check the cron job of your server.';
+$_['text_store_copy']               = 'This store now runs at %s, but its first CoolPay checkout session was made at %s. If this is a copy of the store (staging, test, or a clone), it shares the order number prefix and the keys of the original store, so its order numbers can collide with those of the original in the same CoolPay account: give this copy its own order number prefix or its own CoolPay account. If the store has really moved, save the settings once to record the new address.';
 $_['text_merchant_code_notice']     = 'Callback %s at %s carried merchant code %s, but this shop learnt merchant code %s. The payment was still applied, because the signature was valid. Check that this shop and the CoolPay account in the keys belong together; if you changed account, save the new keys again.';
 
 // Entry
