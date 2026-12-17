@@ -25,7 +25,8 @@
     {% endfor %}
     {% if store_copy_warning %}
     <div id="coolpay-store-copy" class="alert alert-warning coolpay-warning"><i class="fa-solid fa-triangle-exclamation"></i> {{ store_copy_warning|e }}
-      <div class="mt-2"><button type="button" id="button-coolpay-store-moved" class="btn btn-light btn-sm" data-store-url="{{ store_url|e('html_attr') }}">{{ button_store_moved|e }}</button></div>
+      <div class="mt-2">{{ help_store_checked|e }}</div>
+      <div class="mt-2"><button type="button" id="button-coolpay-store-checked" class="btn btn-light btn-sm" data-store-url="{{ store_url|e('html_attr') }}">{{ button_store_checked|e }}</button></div>
     </div>
     {% endif %}
     <div class="card">
@@ -233,10 +234,10 @@
         });
     });
 
-    $('#button-coolpay-store-moved').on('click', function () {
+    $('#button-coolpay-store-checked').on('click', function () {
         var button = this;
         $.ajax({
-            url: '{{ store_moved|e('js') }}',
+            url: '{{ store_checked|e('js') }}',
             type: 'post',
             data: { store_url: $(button).attr('data-store-url') },
             dataType: 'json',
