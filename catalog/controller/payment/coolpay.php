@@ -260,7 +260,8 @@ class Coolpay extends \Opencart\System\Engine\Controller
                 $state = $this->customerState($order, $row);
             } catch (CoolPayException $e) {
                 $coolpay->logger()->warning('Status check for order ' . $orderId . ' failed: ' . $e->getMessage(), $orderId);
-            } catch (\RuntimeException $e) {
+            } catch (\Throwable $e) {
+                // Lock busy, a database fault, or another extension failing in the paid status change: read again later.
                 $coolpay->logger()->warning('Status check for order ' . $orderId . ' skipped: ' . $e->getMessage(), $orderId);
             }
         }
@@ -353,7 +354,7 @@ class Coolpay extends \Opencart\System\Engine\Controller
                 } elseif ($result['result'] === 'applied') {
                     ++$summary['changed'];
                 }
-            } catch (\Exception $e) {
+            } catch (\Throwable $e) {
                 ++$summary['errors'];
                 $coolpay->logger()->warning('Cron status check for order ' . $orderId . ' failed: ' . $e->getMessage(), $orderId);
             }

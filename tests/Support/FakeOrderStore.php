@@ -49,6 +49,12 @@ final class FakeOrderStore implements OrderStore
     /** @var callable|null runs inside markPaid() before the claim, to simulate a concurrent request */
     public $beforeClaim;
 
+    /**
+     * @var int|null the order whose status change fails once, after the payment was claimed (a database fault, or
+     *               another extension failing in OpenCart's addHistory())
+     */
+    public $failStateChangeOf;
+
     public function addOrder(int $orderId, string $merchantRef, ?int $amount, string $state = OrderSnapshot::STATE_AWAITING, string $currency = 'IDR'): void
     {
         $this->orders[$orderId] = [
@@ -145,7 +151,8 @@ final class FakeOrderStore implements OrderStore
     public function setSessionStatus(int $orderId, string $sessionId, string $status): void
     {
         foreach ($this->sessions[$orderId] ?? [] as $session) {
-            if ($session->id === $sessionId) {
+            // Like the repository: expired is written only over open, never over completed.
+            if ($session->id === $sessionId && ($status !== CheckoutSession::EXPIRED || $session->status === CheckoutSession::OPEN)) {
                 $session->status = $status;
             }
         }
@@ -169,6 +176,10 @@ final class FakeOrderStore implements OrderStore
         }
         if (!$this->claim($orderId, $event->reference)) {
             return false;
+        }
+        if ($this->failStateChangeOf === $orderId) {
+            $this->failStateChangeOf = null;
+            throw new \RuntimeException(sprintf('The status of order %d could not be changed.', $orderId));
         }
         $this->setState($orderId, OrderSnapshot::STATE_PAID, $note);
         $this->calls[] = 'markPaid:' . $event->reference;

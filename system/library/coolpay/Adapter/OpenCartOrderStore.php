@@ -139,6 +139,11 @@ final class OpenCartOrderStore implements OrderStore
         $this->setTransactionId($orderId, $event->reference);
         if ($this->currentStatusId($orderId) !== $this->statusIds['paid']) {
             $this->addHistory($orderId, $this->statusIds['paid'], (string) $note);
+            // The payment counts as recorded only when the order is really paid: addHistory() reports nothing, and
+            // another extension can stop or change the status change. Answered 5xx, so it is finished later.
+            if ($this->currentStatusId($orderId) !== $this->statusIds['paid']) {
+                throw new DatabaseException(sprintf('Order %d is not in the paid status after the payment %s was recorded.', $orderId, $event->reference));
+            }
         } elseif ($note !== null) {
             $this->addNote($orderId, $note);
         }

@@ -175,4 +175,35 @@ final class PaymentProcessorTest extends TestCase
         self::assertSame('order_unavailable', $result['reason']);
         self::assertSame(0, $this->store->locks, 'the lock is released');
     }
+
+    public function testAPaidStateChangeThatFailsAfterTheClaimIsFinishedByTheRetry(): void
+    {
+        // The reference is claimed, then the platform's own "mark paid" step fails (a database fault, or another
+        // plugin failing in it): an error, so the callback is answered 5xx and CoolPay sends it again.
+        $this->store->failStateChangeOf = 31;
+        try {
+            $this->processor()->process(self::paid('TEST-0060'));
+            self::fail('a failed state change must reach the caller');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('could not be changed', $e->getMessage());
+        }
+        self::assertSame('TEST-0060', $this->store->orders[31]['paid_reference'], 'claimed');
+        self::assertSame(OrderSnapshot::STATE_AWAITING, $this->store->orders[31]['state']);
+        self::assertSame([], $this->store->events, 'not recorded, so the retry is not a duplicate');
+        self::assertSame(0, $this->store->locks, 'the lock is released');
+
+        $result = $this->processor()->process(self::paid('TEST-0060'));
+
+        self::assertSame('applied', $result['result']);
+        self::assertSame('mark_paid', $result['action']);
+        self::assertSame('repair_paid', $result['reason']);
+        self::assertSame(OrderSnapshot::STATE_PAID, $this->store->orders[31]['state']);
+        self::assertSame(['CoolPay: pembayaran diterima, referensi TEST-0060, metode QRIS, Rp 135.000.'], $this->store->notes[31], 'one paid note');
+        self::assertCount(1, $this->store->history[31] ?? [], 'one paid history entry');
+
+        // A plain replay of the fully applied payment is a duplicate and changes nothing.
+        $replay = $this->processor()->process(self::paid('TEST-0060'));
+        self::assertSame('duplicate', $replay['result']);
+        self::assertCount(1, $this->store->notes[31]);
+    }
 }

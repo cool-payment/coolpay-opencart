@@ -246,8 +246,10 @@ final class Repository
 
     public function setSessionStatus(int $orderId, string $sessionId, string $status): void
     {
+        // Expired never over completed: a late payment turns an expired session into completed, not the other way round.
+        $onlyOpen = $status === CheckoutSession::EXPIRED ? " AND `status` = '" . $this->db->escape(CheckoutSession::OPEN) . "'" : '';
         $this->write('UPDATE `' . $this->table(self::SESSION_TABLE) . "` SET `status` = '" . $this->db->escape($status) . "', `date_modified` = NOW()
-            WHERE `order_id` = " . $orderId . " AND `session_id` = '" . $this->db->escape($sessionId) . "'");
+            WHERE `order_id` = " . $orderId . " AND `session_id` = '" . $this->db->escape($sessionId) . "'" . $onlyOpen);
     }
 
     /**
@@ -332,7 +334,8 @@ final class Repository
     /**
      * Orders still awaiting payment, created after $since, with a session of the active mode (the only mode the
      * shop's key can read), least recently checked first. Filtering the mode here, not in the caller, keeps orders of
-     * the other mode from filling every batch.
+     * the other mode from filling every batch. An order whose payment reference is claimed but that still awaits
+     * payment stays in: the check finishes its payment.
      *
      * @return list<array<string, mixed>>
      */
@@ -342,7 +345,6 @@ final class Repository
         $query = $this->select('SELECT c.* FROM `' . $this->table(self::ORDER_TABLE) . '` c
             INNER JOIN `' . $this->prefix . 'order` o ON o.`order_id` = c.`order_id`
             WHERE o.`order_status_id` = ' . $awaitingStatusId . "
-              AND c.`paid_reference` IS NULL
               AND c.`date_added` >= '" . $this->db->escape($since) . "'
               AND (c.`session_mode` = '" . $mode . "' OR EXISTS (
                 SELECT 1 FROM `" . $this->table(self::SESSION_TABLE) . "` s
