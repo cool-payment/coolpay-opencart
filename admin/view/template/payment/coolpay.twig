@@ -23,6 +23,11 @@
     {% for warning in warnings %}
     <div class="alert alert-warning coolpay-warning"><i class="fa-solid fa-triangle-exclamation"></i> {{ warning|e }}</div>
     {% endfor %}
+    {% if store_copy_warning %}
+    <div id="coolpay-store-copy" class="alert alert-warning coolpay-warning"><i class="fa-solid fa-triangle-exclamation"></i> {{ store_copy_warning|e }}
+      <div class="mt-2"><button type="button" id="button-coolpay-store-moved" class="btn btn-light btn-sm" data-store-url="{{ store_url|e('html_attr') }}">{{ button_store_moved|e }}</button></div>
+    </div>
+    {% endif %}
     <div class="card">
       <div class="card-header"><i class="fa-solid fa-pencil"></i> {{ text_edit|e }}</div>
       <div class="card-body">
@@ -225,6 +230,30 @@
                 $('#coolpay-mode-info').attr('class', 'alert alert-' + json['mode_info']['type']).find('span').text(json['mode_info']['text']);
             }
             $('#input-payment-coolpay-merchant-code').val(json['merchant_code']);
+        });
+    });
+
+    $('#button-coolpay-store-moved').on('click', function () {
+        var button = this;
+        $.ajax({
+            url: '{{ store_moved|e('js') }}',
+            type: 'post',
+            data: { store_url: $(button).attr('data-store-url') },
+            dataType: 'json',
+            beforeSend: function () { $(button).button('loading'); },
+            complete: function () { $(button).button('reset'); },
+            success: function (json) {
+                if (json['error']) {
+                    alertBox('danger', json['error']);
+                }
+                if (json['success']) {
+                    $('#coolpay-store-copy').remove();
+                    alertBox('success', json['success']);
+                }
+            },
+            error: function (xhr, ajaxOptions, thrownError) {
+                alertBox('danger', thrownError || xhr.statusText);
+            }
         });
     });
 

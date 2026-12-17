@@ -46,6 +46,7 @@ class Coolpay extends \Opencart\System\Engine\Controller
         ];
         $data['save'] = $this->url->link(self::ROUTE . '.save', $token, true);
         $data['test'] = $this->url->link(self::ROUTE . '.test', $token, true);
+        $data['store_moved'] = $this->url->link(self::ROUTE . '.storeMoved', $token, true);
         $data['back'] = $this->url->link('marketplace/extension', $token . '&type=payment');
 
         if (!is_file(DIR_EXTENSION . 'coolpay/system/library/vendor/autoload.php')) {
@@ -65,7 +66,10 @@ class Coolpay extends \Opencart\System\Engine\Controller
             ['id' => Settings::MODE_LIVE, 'name' => $this->language->get('text_mode_live')],
         ];
         $data['mode_info'] = $this->modeInfo($settings);
-        $data['warnings'] = array_values(array_filter([$this->cronWarning(), $this->merchantCodeWarning($settings), $this->storeCopyWarning()]));
+        $data['warnings'] = array_values(array_filter([$this->cronWarning(), $this->merchantCodeWarning($settings)]));
+        $data['store_copy_warning'] = $this->storeCopyWarning();
+        $data['store_url'] = $this->storeUrl();
+        $data['button_store_moved'] = $this->language->get('button_store_moved');
         $data['key_fields'] = $this->keyFields($settings);
         $data['payment_coolpay_status'] = (int) $this->config->get(Extension::KEY_STATUS);
         $data['payment_coolpay_merchant_code'] = $settings->merchantCode();
@@ -182,8 +186,6 @@ class Coolpay extends \Opencart\System\Engine\Controller
             Extension::KEY_CANCELLED_STATUS => (int) $post[Extension::KEY_CANCELLED_STATUS],
             Extension::KEY_HOLD_STATUS => (int) $post[Extension::KEY_HOLD_STATUS],
             Extension::KEY_SORT_ORDER => (string) (int) ($post[Extension::KEY_SORT_ORDER] ?? 0),
-            // Saving the settings at this address confirms it (a moved store, or a copy with its own prefix or keys).
-            Extension::KEY_STORE_URL => $this->storeUrl(),
         ]);
         $this->model_setting_setting->editSetting(Extension::CODE, $values);
 
@@ -202,6 +204,31 @@ class Coolpay extends \Opencart\System\Engine\Controller
         $json['mode_info'] = $this->modeInfo($settings);
         $json['merchant_code'] = $merchantCode;
         $this->json($json);
+    }
+
+    /**
+     * The admin confirms, under the store copy warning, that the store really moved: the address shown in the
+     * warning becomes the recorded one. Saving the settings never does this (a copy that saves any setting would
+     * silence the warning).
+     */
+    public function storeMoved(): void
+    {
+        $this->load->language(self::ROUTE);
+        if (!$this->user->hasPermission('modify', self::ROUTE)) {
+            $this->json(['error' => $this->language->get('error_permission')]);
+
+            return;
+        }
+        $this->coolpay();
+        $current = $this->storeUrl();
+        $shown = isset($this->request->post['store_url']) && is_string($this->request->post['store_url']) ? html_entity_decode($this->request->post['store_url'], ENT_QUOTES, 'UTF-8') : '';
+        if ($current === '' || !hash_equals($current, $shown)) {
+            $this->json(['error' => $this->language->get('error_store_moved')]);
+
+            return;
+        }
+        $this->saveSettingValue(Extension::KEY_STORE_URL, $current);
+        $this->json(['success' => sprintf($this->language->get('text_store_moved'), $current)]);
     }
 
     /**
@@ -421,7 +448,8 @@ class Coolpay extends \Opencart\System\Engine\Controller
     /**
      * A warning when this store runs at another address than where its first checkout session was made: a staging
      * copy or clone shares the order number prefix and keys of the original, so its order numbers can collide in the
-     * same CoolPay account. Saving the settings records the current address.
+     * same CoolPay account. Only the confirmation button under the warning (storeMoved) records the current address;
+     * saving the settings does not.
      */
     private function storeCopyWarning(): string
     {
