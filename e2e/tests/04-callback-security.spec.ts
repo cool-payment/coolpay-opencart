@@ -5,6 +5,7 @@ import { merchant } from '../lib/env';
 import {
   addToCart,
   adminLogin,
+  ageSessions,
   adminUrl,
   checkoutToPayment,
   chooseCoolPayAndOrder,
@@ -45,6 +46,14 @@ function sign(raw: string, secret = merchant().COOLPAY_CALLBACK_SECRET): string 
   return 'sha256=' + createHmac('sha256', secret).update(raw).digest('hex');
 }
 
+/** Runs SQL on the shop database ({p} = table prefix): renames that simulate a database fault. */
+function sql(statement: string): void {
+  ocJson(`$db->query(str_replace('{p}', $p, ${JSON.stringify(statement)})); echo json_encode(['ok' => true]);`);
+}
+
+const LIVE_NOTE =
+  'CoolPay: pembayaran live PAY-9001 sebesar Rp 60.000 masuk, tetapi toko sedang dalam mode uji, jadi status pesanan tidak diubah. Periksa pembayaran ini di Dashboard CoolPay dan ubah status pesanan secara manual bila perlu.';
+
 function eventCount(): number {
   return ocJson<{ n: number }>(`echo json_encode(['n' => (int) value($db, "SELECT COUNT(*) FROM {$p}coolpay_event")]);`).n;
 }
@@ -65,6 +74,8 @@ test('forged, other-mode, replayed, late, double, unknown, deleted, other-mercha
   await checkoutToPayment(page);
   const pendingId = await chooseCoolPayAndOrder(page);
   await waitForMethods(page);
+  // Leave the payment page: its status polling must not run checks of its own during this test.
+  await page.goto('about:blank');
   const pendingBefore = order(pendingId);
   expect(pendingBefore.state).toBe(pendingBefore.states.awaiting);
 
@@ -89,43 +100,90 @@ test('forged, other-mode, replayed, late, double, unknown, deleted, other-mercha
 
   // Both modes share the callback URL: a callback signed with the live secret while the shop works in test mode,
   // or a sandbox-signed one that says it is live, is answered 200 "ignored" (so the queue keeps moving) and never
-  // changes the order.
+  // changes the order status. Real money came in with the live one, so staff see it in the order history: reference
+  // and amount, once, also though the order never had a live session.
   expect(state.liveCallbackSecret, 'run 00-install first').toBeTruthy();
   const liveBody = body({ merchant_ref: `OC-${pendingId}`, reference: 'PAY-9001', sandbox: false });
-  const liveRes = await request.post(CALLBACK, { data: liveBody, headers: { 'content-type': 'application/json', 'x-coolpay-signature': sign(liveBody, state.liveCallbackSecret) } });
-  expect(liveRes.status()).toBe(200);
-  expect(await liveRes.json()).toEqual({ received: true, result: 'ignored' });
+  for (let i = 0; i < 2; i++) {
+    const liveRes = await post(request, liveBody, state.liveCallbackSecret);
+    expect(liveRes.status()).toBe(200);
+    expect(await liveRes.json()).toEqual({ received: true, result: 'ignored' });
+  }
   const flagBody = body({ merchant_ref: `OC-${pendingId}`, reference: 'TEST-9007', sandbox: false });
-  const flagRes = await request.post(CALLBACK, { data: flagBody, headers: { 'content-type': 'application/json', 'x-coolpay-signature': sign(flagBody) } });
+  const flagRes = await post(request, flagBody);
   expect(flagRes.status()).toBe(200);
   expect(await flagRes.json()).toEqual({ received: true, result: 'ignored' });
 
-  expect(order(pendingId)).toEqual(pendingBefore);
-
-  // A live PAID for an order that has a live session (it was paid in live mode, then the shop went back to test
-  // mode) is still ignored, but staff see it in the order history: reference and amount, once.
-  ocJson(`
-    $db->query("INSERT INTO {$p}coolpay_session SET order_id = ${pendingId}, session_id = 'cs_live_e2e_${pendingId}', mode = 'live', amount = 60000, expires_at = " . (time() + 3600) . ", attempt = 0, status = 'open', date_added = NOW(), date_modified = NOW()");
-    echo json_encode(['ok' => true]);
-  `);
-  for (let i = 0; i < 2; i++) {
-    const res = await post(request, liveBody, state.liveCallbackSecret);
-    expect(await res.json()).toEqual({ received: true, result: 'ignored' });
-  }
   const noted = order(pendingId);
   expect(noted.state).toBe(pendingBefore.states.awaiting);
   expect(noted.transactionId).toBe('');
   expect(noted.coolpay!.paid_reference).toBeNull();
   expect(noted.events).toEqual([expect.objectContaining({ reference: 'PAY-9001', status: 'LIVE_IGNORED', action: 'note', reason: 'live_payment_in_test_mode' })]);
-  expect(noted.history).toEqual([
-    ...pendingBefore.history,
+  expect(noted.history).toEqual([...pendingBefore.history, { status: pendingBefore.states.awaiting, comment: LIVE_NOTE, notify: 0 }]);
+
+  // Callbacks of a payment link or an open payment code of the same account are not payments of a checkout session
+  // of this extension, whatever merchant_ref they carry: 200, logged, never applied.
+  for (const extra of [{ payment_link_id: 'pl_e2e_1', payment_link_code: 'E2E1' }, { payment_type: 'open', parent_reference: 'TEST-OPEN-1' }]) {
+    const res = await post(request, body({ merchant_ref: `OC-${pendingId}`, reference: 'TEST-9010', ...extra }));
+    expect(res.status()).toBe(200);
+    expect(await res.json()).toEqual({ received: true, result: 'not_checkout' });
+  }
+  // merchant_ref is matched exactly: the same order number in other letter case is another order.
+  const lower = await post(request, body({ merchant_ref: `oc-${pendingId}`, reference: 'TEST-9011' }));
+  expect(lower.status()).toBe(200);
+  expect(await lower.json()).toEqual({ received: true, result: 'unknown_order' });
+  const unchanged = order(pendingId);
+  expect(unchanged.history).toEqual(noted.history);
+  expect(unchanged.events).toEqual(noted.events);
+
+  // An order with a noted live payment is never cancelled automatically, even when all its sessions have ended:
+  // staff decide. One history note says why.
+  ocJson(`
+    $db->query("INSERT INTO {$p}coolpay_session SET order_id = ${pendingId}, session_id = 'cs_live_e2e_${pendingId}', mode = 'live', amount = 60000, expires_at = " . (time() + 3600) . ", attempt = 0, status = 'open', date_added = NOW(), date_modified = NOW()");
+    echo json_encode(['ok' => true]);
+  `);
+  for (let i = 0; i < 2; i++) {
+    ageSessions(pendingId);
+    await runCron(request);
+  }
+  const kept = order(pendingId);
+  expect(kept.state).toBe(pendingBefore.states.awaiting);
+  expect(kept.history).toEqual([
+    ...noted.history,
     {
       status: pendingBefore.states.awaiting,
       comment:
-        'CoolPay: pembayaran live PAY-9001 sebesar Rp 60.000 masuk, tetapi toko sedang dalam mode uji, jadi status pesanan tidak diubah. Periksa pembayaran ini di Dashboard CoolPay dan ubah status pesanan secara manual bila perlu.',
+        'CoolPay: semua sesi pembayaran pesanan ini berakhir, tetapi pesanan tidak dibatalkan otomatis karena ada pembayaran live yang tercatat di catatan pesanan ini. Periksa pembayaran itu, lalu ubah status pesanan secara manual.',
       notify: 0,
     },
   ]);
+
+  // A database fault while the order is looked up is answered 500 (CoolPay retries), never 200 "unknown_order".
+  sql('RENAME TABLE `{p}coolpay_order` TO `{p}coolpay_order_e2e`');
+  try {
+    const fault = await post(request, body({ merchant_ref: `OC-${pendingId}`, reference: 'TEST-9012' }));
+    expect(fault.status()).toBe(500);
+    expect(await fault.json()).toEqual({ error: 'processing_failed' });
+    // The same fault with mysqli errors not reported as exceptions (the PHP 8.0 default): OpenCart's driver then
+    // returns true for the failed query; the extension still throws.
+    const silent = ocJson<{ driver: unknown; extension: string }>(`
+      require_once DIR_OPENCART . 'system/library/db/mysqli.php';
+      require_once DIR_EXTENSION . 'coolpay/system/library/vendor/autoload.php';
+      mysqli_report(MYSQLI_REPORT_OFF);
+      $driver = new \\Opencart\\System\\Library\\DB\\MySQLi(DB_HOSTNAME, DB_USERNAME, DB_PASSWORD, DB_DATABASE, (int) DB_PORT);
+      $raw = $driver->query("SELECT order_id FROM {$p}coolpay_order WHERE merchant_ref = 'OC-${pendingId}'");
+      try {
+        (new \\CoolPay\\OpenCart\\Adapter\\Repository($driver, $p, DB_DATABASE))->findOrderIdByMerchantRef('OC-${pendingId}');
+        $extension = 'no exception';
+      } catch (\\CoolPay\\OpenCart\\Adapter\\DatabaseException $e) {
+        $extension = get_class($e);
+      }
+      echo json_encode(['driver' => $raw, 'extension' => $extension]);
+    `);
+    expect(silent).toEqual({ driver: true, extension: 'CoolPay\\OpenCart\\Adapter\\DatabaseException' });
+  } finally {
+    sql('RENAME TABLE `{p}coolpay_order_e2e` TO `{p}coolpay_order`');
+  }
 
   // 2. Replayed: CoolPay sends the PAID callback of the paid order again (dashboard "Kirim ulang"): ignored.
   const paidBefore = order(state.paidOrder);
@@ -211,6 +269,20 @@ test('forged, other-mode, replayed, late, double, unknown, deleted, other-mercha
   // this shop, so the payment is applied; the shop records a notice for the settings page.
   expect(setting('payment_coolpay_merchant_code')).toBe(merchant().COOLPAY_MERCHANT_CODE);
   const otherMerchant = body({ merchant_ref: `OC-${pendingId}`, merchant_code: 'MRC-0000001', reference: 'TEST-9003' });
+  // First a database fault while the payment is recorded: an error answered 500, not a lost race (no "Pembayaran
+  // ganda" note, nothing recorded as processed). CoolPay's retry then applies it.
+  sql('ALTER TABLE `{p}coolpay_order` RENAME COLUMN `paid_method` TO `paid_method_e2e`');
+  try {
+    const fault = await post(request, otherMerchant);
+    expect(fault.status()).toBe(500);
+  } finally {
+    sql('ALTER TABLE `{p}coolpay_order` RENAME COLUMN `paid_method_e2e` TO `paid_method`');
+  }
+  const afterFault = order(pendingId);
+  expect(afterFault.state).toBe(afterFault.states.hold);
+  expect(afterFault.coolpay!.paid_reference).toBeNull();
+  expect(afterFault.events).toEqual(held.events);
+  expect(afterFault.history).toEqual(held.history);
   const otherRes = await post(request, otherMerchant);
   expect(otherRes.status()).toBe(200);
   expect(await otherRes.json()).toEqual({ received: true, result: 'applied' });
@@ -257,6 +329,26 @@ test('the settings page: learnt merchant code, its notice, the prefix rule, and 
   await page.goto(settingsUrl);
   await expect(page.locator('.coolpay-warning').filter({ hasText: /Cron cek status terakhir berjalan pada .+, lebih dari satu jam lalu\./ })).toBeVisible();
   await runCron(request);
+
+  // A copy of the store: the address recorded with the first checkout session differs from the current one.
+  const recorded = setting('payment_coolpay_store_url');
+  expect(recorded).toBe('http://localhost:8083/');
+  await page.goto(settingsUrl);
+  await expect(page.locator('.coolpay-warning').filter({ hasText: 'Toko ini sekarang berjalan di' })).toHaveCount(0);
+  const setStoreUrl = (value: string) =>
+    ocJson(`$db->query("UPDATE {$p}setting SET value = '" . $db->real_escape_string(${JSON.stringify(value)}) . "' WHERE store_id = 0 AND \`key\` = 'payment_coolpay_store_url'"); echo json_encode(['ok' => true]);`);
+  setStoreUrl('https://toko-asli.example/');
+  try {
+    await page.goto(settingsUrl);
+    await expect(
+      page.locator('.coolpay-warning').filter({
+        hasText:
+          'Toko ini sekarang berjalan di http://localhost:8083/, tetapi sesi pembayaran CoolPay pertamanya dibuat di https://toko-asli.example/. Bila ini salinan toko (staging, uji coba, atau kloning), salinan ini memakai awalan nomor pesanan dan kunci yang sama dengan toko asli',
+      }),
+    ).toBeVisible();
+  } finally {
+    setStoreUrl(recorded);
+  }
 });
 
 test('in maintenance mode the storefront answers 503, but the callback and the cron still answer as usual', async ({ request }) => {
