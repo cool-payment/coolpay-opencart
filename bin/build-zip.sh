@@ -35,6 +35,29 @@ composer() {
   if [[ $COMPOSER_BIN == *.phar ]]; then "$PHP" "$COMPOSER_BIN" "$@"; else "$COMPOSER_BIN" "$@"; fi
 }
 
+# The shipped vendor/ must hold the pinned library package exactly as committed (every file, no file added, removed,
+# or changed) and Composer's own autoload files, nothing else.
+check_vendor() {
+  local vendor=$1 bundled=$1/coolpay-id/coolpay-php
+  if ! diff -r "$BUILD/sdk" "$bundled" > /dev/null; then
+    echo "The bundled coolpay-php package differs from commit $SDK_PIN:" >&2
+    diff -rq "$BUILD/sdk" "$bundled" >&2 || true
+    exit 1
+  fi
+  local entries expected
+  entries=$(cd "$vendor" && find . -mindepth 1 -not -path './coolpay-id/coolpay-php/*' | LC_ALL=C sort)
+  expected=$(printf '%s\n' ./autoload.php ./composer ./coolpay-id ./coolpay-id/coolpay-php \
+    ./composer/ClassLoader.php ./composer/InstalledVersions.php ./composer/LICENSE ./composer/autoload_classmap.php \
+    ./composer/autoload_namespaces.php ./composer/autoload_psr4.php ./composer/autoload_real.php \
+    ./composer/autoload_static.php ./composer/installed.json ./composer/installed.php ./composer/platform_check.php \
+    | LC_ALL=C sort)
+  if [[ $entries != "$expected" ]]; then
+    echo "vendor/ holds other entries than the pinned library and Composer's autoloader:" >&2
+    diff <(echo "$expected") <(echo "$entries") >&2 || true
+    exit 1
+  fi
+}
+
 rm -rf "$BUILD"
 mkdir -p "$STAGE" "$BUILD/sdk" "$ROOT/dist"
 
@@ -57,15 +80,10 @@ cd "$STAGE"
 composer install --no-dev --optimize-autoloader --classmap-authoritative --no-interaction --no-progress --quiet
 rm -f "$STAGE/composer.json" "$STAGE/composer.lock"
 
-# The shipped library files must be exactly those of the pinned commit.
+# The library files init.php requires must be there (a partial export would fail at runtime).
 BUNDLED="$STAGE/system/library/vendor/coolpay-id/coolpay-php"
 test -f "$BUNDLED/src/Internal/SecretStore.php"
-for part in src init.php LICENSE; do
-  if ! diff -r "$BUILD/sdk/$part" "$BUNDLED/$part" > /dev/null; then
-    echo "The bundled coolpay-php $part differs from commit $SDK_PIN." >&2
-    exit 1
-  fi
-done
+check_vendor "$STAGE/system/library/vendor"
 
 rm -f "$OUT"
 "$PHP" "$ROOT/bin/make-zip.php" "$STAGE" "$OUT"
