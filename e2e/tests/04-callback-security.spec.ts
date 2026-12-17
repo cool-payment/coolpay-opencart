@@ -1,7 +1,9 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { createHmac } from 'node:crypto';
 import { dashboardContext, resendCallback } from '../lib/coolpay';
-import { merchant } from '../lib/env';
+import fs from 'node:fs';
+import path from 'node:path';
+import { merchant, SHOP_DIR } from '../lib/env';
 import {
   addToCart,
   adminLogin,
@@ -59,6 +61,29 @@ function eventCount(): number {
 }
 
 /** Posts a callback signed with the sandbox callback secret (or the given one). */
+const FAULT_CONTROLLER = path.join(SHOP_DIR, 'catalog', 'controller', 'event', 'coolpaye2efault.php');
+
+/** Registers an event that fails once in addHistory() of the given order (e2e fixture, never shipped). */
+function installFaultEvent(orderId: number): void {
+  fs.copyFileSync(path.join(__dirname, '..', 'fixtures', 'coolpaye2efault.php'), FAULT_CONTROLLER);
+  ocJson(`
+    $db->query("DELETE FROM {$p}event WHERE code = 'coolpay_e2e_fault'");
+    $db->query("INSERT INTO {$p}event SET code = 'coolpay_e2e_fault', description = 'CoolPay e2e fault', \`trigger\` = 'catalog/model/checkout/order.addHistory/before', action = 'event/coolpaye2efault', status = 1, sort_order = 0");
+    $db->query("DELETE FROM {$p}setting WHERE store_id = 0 AND \`key\` = 'coolpay_e2e_fail_order'");
+    $db->query("INSERT INTO {$p}setting SET store_id = 0, code = 'coolpay_e2e', \`key\` = 'coolpay_e2e_fail_order', value = '${Number(orderId)}', serialized = 0");
+    echo json_encode(['ok' => true]);
+  `);
+}
+
+function removeFaultEvent(): void {
+  ocJson(`
+    $db->query("DELETE FROM {$p}event WHERE code = 'coolpay_e2e_fault'");
+    $db->query("DELETE FROM {$p}setting WHERE store_id = 0 AND \`key\` = 'coolpay_e2e_fail_order'");
+    echo json_encode(['ok' => true]);
+  `);
+  fs.rmSync(FAULT_CONTROLLER, { force: true });
+}
+
 async function post(request: APIRequestContext, raw: string, secret?: string) {
   return request.post(CALLBACK, { data: raw, headers: { 'content-type': 'application/json', 'x-coolpay-signature': sign(raw, secret) } });
 }
@@ -345,11 +370,13 @@ test('the settings page: learnt merchant code, its notice, the prefix rule, and 
     hasText:
       'Toko ini sekarang berjalan di http://localhost:8083/, tetapi sesi pembayaran CoolPay pertamanya dibuat di https://toko-asli.example/. Bila ini salinan toko (staging, uji coba, atau kloning), salinan ini memakai awalan nomor pesanan dan kunci yang sama dengan toko asli',
   });
-  const moved = page.getByRole('button', { name: 'Toko ini memang pindah ke alamat ini, bukan salinan' });
+  const markChecked = page.getByRole('button', { name: 'Tandai sudah diperiksa' });
+  const checkedHelp = page.getByText('Tekan setelah salinan ini memakai awalan atau akun CoolPay sendiri, atau bila toko memang pindah ke alamat ini.');
   try {
     await page.goto(settingsUrl);
     await expect(copyWarning).toBeVisible();
-    await expect(moved).toBeVisible();
+    await expect(markChecked).toBeVisible();
+    await expect(checkedHelp).toBeVisible();
     // Saving the settings (as a copy would, for any reason) keeps the recorded address and the warning.
     await page.locator('#button-coolpay-save').click();
     await expect(page.locator('#alert .alert-success')).toBeVisible();
@@ -357,7 +384,7 @@ test('the settings page: learnt merchant code, its notice, the prefix rule, and 
     await page.goto(settingsUrl);
     await expect(copyWarning).toBeVisible();
     // Only the explicit confirmation records the current address.
-    await moved.click();
+    await markChecked.click();
     await expect(page.locator('#alert .alert-success')).toHaveText(/Alamat http:\/\/localhost:8083\/ dicatat sebagai alamat toko ini\./);
     await expect(copyWarning).toHaveCount(0);
     expect(setting('payment_coolpay_store_url')).toBe('http://localhost:8083/');
@@ -404,4 +431,84 @@ test('the cron status check needs its token', async ({ request }) => {
   const ok = await request.get(`${route}&token=${token}`);
   expect(ok.status()).toBe(200);
   expect(await ok.json()).toEqual(expect.objectContaining({ checked: expect.any(Number), changed: expect.any(Number), open: expect.any(Number), errors: 0 }));
+});
+
+test('a payment whose paid status change fails after the claim is finished by the retry, and is never cancelled meanwhile', async ({ page, request }) => {
+  const run = Date.now().toString(36).toUpperCase();
+  resetCustomerCart();
+  await customerLogin(page);
+  await addToCart(page, productId('KOPI-01'));
+  await checkoutToPayment(page);
+  const id = await chooseCoolPayAndOrder(page);
+  await waitForMethods(page);
+  await page.goto('about:blank');
+  const before = order(id);
+  expect(before.state).toBe(before.states.awaiting);
+  const reference = `TEST-9500-${run}`;
+  const paidNote = `CoolPay: pembayaran diterima, referensi ${reference}`;
+  const paid = body({ reference, merchant_ref: `OC-${id}`, amount: before.total, total_paid: before.total });
+
+  installFaultEvent(id);
+  try {
+    // The reference is claimed, then another extension fails in addHistory(): an error, answered 5xx so CoolPay
+    // sends the callback again.
+    const failed = await post(request, paid);
+    expect(failed.status()).toBe(500);
+    let now = order(id);
+    expect(now.state).toBe(before.states.awaiting);
+    expect(now.coolpay?.paid_reference).toBe(reference);
+    expect(now.history.filter((h) => h.status === before.states.paid)).toEqual([]);
+    expect(now.events.filter((e) => e.reference === reference)).toEqual([]);
+
+    // Meanwhile the cron still checks the order (claimed, but not paid) and, with every session over, never cancels it.
+    ageSessions(id);
+    await runCron(request);
+    now = order(id);
+    expect(now.coolpay?.last_checked_at, 'checked by the cron').toBeTruthy();
+    expect(now.state).toBe(before.states.awaiting);
+
+    // The retry finishes the payment: one paid history entry, with the paid note.
+    const retried = await post(request, paid);
+    expect(retried.status()).toBe(200);
+    expect(await retried.json()).toEqual({ received: true, result: 'applied' });
+    now = order(id);
+    expect(now.state).toBe(before.states.paid);
+    const paidEntries = now.history.filter((h) => h.status === before.states.paid);
+    expect(paidEntries).toHaveLength(1);
+    expect(paidEntries[0].comment).toContain(paidNote);
+    expect(now.history.filter((h) => h.comment.includes(paidNote))).toHaveLength(1);
+    expect(now.transactionId).toBe(reference);
+    expect(now.events.filter((e) => e.reference === reference)).toEqual([expect.objectContaining({ status: 'PAID', reason: 'repair_paid' })]);
+
+    // A plain replay of the fully applied payment is a duplicate and changes nothing.
+    const replay = await post(request, paid);
+    expect(replay.status()).toBe(200);
+    expect(await replay.json()).toEqual({ received: true, result: 'duplicate' });
+    expect(order(id)).toEqual(now);
+  } finally {
+    removeFaultEvent();
+  }
+
+  // The expired marker is written only over open, never over completed (the extension's own repository, on a minimal
+  // database object with OpenCart's query() and escape()).
+  const sessionId = before.sessions[0].session_id;
+  const marker = ocJson<{ status: string }>(`
+    require DIR_EXTENSION . 'coolpay/system/library/vendor/autoload.php';
+    $oc = new class ($db) {
+      private $db;
+      public function __construct(mysqli $db) { $this->db = $db; }
+      public function escape(string $value): string { return $this->db->real_escape_string($value); }
+      public function query(string $sql) {
+        $result = $this->db->query($sql);
+        if (!$result instanceof mysqli_result) { return $result; }
+        $rows = $result->fetch_all(MYSQLI_ASSOC);
+        return (object) ['row' => $rows[0] ?? [], 'rows' => $rows, 'num_rows' => count($rows)];
+      }
+    };
+    $repository = new \\CoolPay\\OpenCart\\Adapter\\Repository($oc, $p, 'e2e');
+    $repository->setSessionStatus(${id}, ${JSON.stringify(sessionId)}, 'completed');
+    $repository->setSessionStatus(${id}, ${JSON.stringify(sessionId)}, 'expired');
+    echo json_encode(['status' => value($db, "SELECT status FROM {$p}coolpay_session WHERE order_id = ${id} AND session_id = '" . $db->real_escape_string(${JSON.stringify(sessionId)}) . "'")]);
+  `);
+  expect(marker.status).toBe('completed');
 });
