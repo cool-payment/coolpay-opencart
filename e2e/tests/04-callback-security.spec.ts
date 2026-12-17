@@ -161,10 +161,22 @@ test('forged, other-mode, replayed, late, double, unknown, deleted, other-mercha
   expect(unchanged.history).toEqual(noted.history);
   expect(unchanged.events).toEqual(noted.events);
 
-  // An order with a noted live payment is never cancelled automatically, even when all its sessions have ended:
-  // staff decide. One history note says why.
+  // A live session that test mode cannot read never ends by its clock (it may hold real money): the order is not
+  // cancelled, and the cron adds no note on every run.
   ocJson(`
     $db->query("INSERT INTO {$p}coolpay_session SET order_id = ${pendingId}, session_id = 'cs_live_e2e_${pendingId}', mode = 'live', amount = 60000, expires_at = " . (time() + 3600) . ", attempt = 0, status = 'open', date_added = NOW(), date_modified = NOW()");
+    echo json_encode(['ok' => true]);
+  `);
+  ageSessions(pendingId);
+  await runCron(request);
+  const waiting = order(pendingId);
+  expect(waiting.state).toBe(pendingBefore.states.awaiting);
+  expect(waiting.history).toEqual(noted.history);
+
+  // Without that live session: an order with a noted live payment is never cancelled automatically either, even
+  // when all its sessions have ended: staff decide. One history note says why.
+  ocJson(`
+    $db->query("DELETE FROM {$p}coolpay_session WHERE order_id = ${pendingId} AND mode = 'live'");
     echo json_encode(['ok' => true]);
   `);
   for (let i = 0; i < 2; i++) {
@@ -489,23 +501,14 @@ test('a payment whose paid status change fails after the claim is finished by th
     removeFaultEvent();
   }
 
-  // The expired marker is written only over open, never over completed (the extension's own repository, on a minimal
-  // database object with OpenCart's query() and escape()).
+  // The expired marker is written only over open, never over completed (the extension's own repository on
+  // OpenCart's own database driver).
   const sessionId = before.sessions[0].session_id;
   const marker = ocJson<{ status: string }>(`
-    require DIR_EXTENSION . 'coolpay/system/library/vendor/autoload.php';
-    $oc = new class ($db) {
-      private $db;
-      public function __construct(mysqli $db) { $this->db = $db; }
-      public function escape(string $value): string { return $this->db->real_escape_string($value); }
-      public function query(string $sql) {
-        $result = $this->db->query($sql);
-        if (!$result instanceof mysqli_result) { return $result; }
-        $rows = $result->fetch_all(MYSQLI_ASSOC);
-        return (object) ['row' => $rows[0] ?? [], 'rows' => $rows, 'num_rows' => count($rows)];
-      }
-    };
-    $repository = new \\CoolPay\\OpenCart\\Adapter\\Repository($oc, $p, 'e2e');
+    require_once DIR_OPENCART . 'system/library/db/mysqli.php';
+    require_once DIR_EXTENSION . 'coolpay/system/library/vendor/autoload.php';
+    $driver = new \\Opencart\\System\\Library\\DB\\MySQLi(DB_HOSTNAME, DB_USERNAME, DB_PASSWORD, DB_DATABASE, (int) DB_PORT);
+    $repository = new \\CoolPay\\OpenCart\\Adapter\\Repository($driver, $p, DB_DATABASE);
     $repository->setSessionStatus(${id}, ${JSON.stringify(sessionId)}, 'completed');
     $repository->setSessionStatus(${id}, ${JSON.stringify(sessionId)}, 'expired');
     echo json_encode(['status' => value($db, "SELECT status FROM {$p}coolpay_session WHERE order_id = ${id} AND session_id = '" . $db->real_escape_string(${JSON.stringify(sessionId)}) . "'")]);
