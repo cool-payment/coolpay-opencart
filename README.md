@@ -35,7 +35,7 @@ Ekstensi memasang file ke `extension/coolpay/`. Bahasa yang disertakan: Inggris 
 | URL callback | Hanya dibaca. Salin ke Dashboard CoolPay, menu Integrasi, **URL callback**. |
 | URL cek status (cron) | Hanya dibaca. **Wajib dipasang**, lihat bagian "Cron cek status". |
 
-**Satu akun CoolPay untuk satu toko.** Toko kedua, atau salinan staging toko ini, perlu akun CoolPay sendiri, atau paling tidak awalan nomor pesanan sendiri. Tanpa itu kedua toko mengirim nomor pesanan yang sama (`OC-12`) ke satu akun, dan callback satu toko bisa sampai ke pesanan toko lain.
+**Satu akun CoolPay untuk satu toko.** Toko kedua, atau salinan staging toko ini, perlu akun CoolPay sendiri, atau paling tidak awalan nomor pesanan sendiri. Tanpa itu kedua toko mengirim nomor pesanan yang sama (`OC-12`) ke satu akun, dan callback satu toko bisa sampai ke pesanan toko lain. Halaman pengaturan memberi peringatan bila toko berjalan di alamat lain dari alamat saat sesi pembayaran pertamanya dibuat (salinan staging atau kloning); simpan pengaturan sekali bila toko memang pindah alamat.
 
 **Folder log.** Pada pemasangan bawaan, folder `system/storage/` berada di dalam folder web, jadi `coolpay.log` (seperti `error.log` OpenCart sendiri) bisa dibuka dari internet. Isinya tidak memuat rahasia, tetapi ikuti saran OpenCart di halaman admin untuk memindahkan folder storage ke luar folder web.
 
@@ -67,17 +67,19 @@ URL callback menerima `POST` dari CoolPay:
 
 - Tanda tangan `X-CoolPay-Signature` diperiksa pada body mentah dengan setiap rahasia callback yang diisi (sandbox dan live). Rahasia yang cocok menentukan mode callback. Tidak ada yang cocok: jawaban 401. Body bukan callback: 400.
 - Callback dari mode yang tidak aktif, atau yang tanda `sandbox`-nya tidak sama dengan rahasia yang cocok, dijawab 200 "ignored", dicatat di log, dan tidak mengubah pesanan. Pesanan hanya dilunasi oleh callback dari mode aktif.
-- Pembayaran live yang masuk saat toko dalam mode uji diberi catatan di riwayat pesanannya (referensi dan nominal) bila pesanan itu punya sesi live, supaya staf melihatnya. Callback sandbox saat toko live hanya dicatat di log.
-- Pesanan dicari dari `merchant_ref`. Pesanan tidak dikenal, atau sudah dihapus di admin: jawaban 200 dan dicatat di log.
+- Pembayaran live sah yang tidak diproses, apa pun alasannya (toko dalam mode uji, pesanan tidak pernah punya sesi live, pembayaran dari link pembayaran atau kode bayar), diberi satu catatan di riwayat pesanan (referensi dan nominal, sekali per referensi) supaya staf melihatnya; status pesanan tidak berubah, dan pesanan itu tidak pernah dibatalkan otomatis. Callback sandbox yang tidak diproses hanya dicatat di log.
+- Callback dari link pembayaran atau kode bayar terbuka di akun yang sama (ada `payment_link_id`, atau `payment_type` `open`) dijawab 200 "not_checkout" dan tidak pernah melunasi pesanan, apa pun `merchant_ref`-nya. Callback juga hanya diproses untuk pesanan yang pernah punya sesi checkout di mode callback itu.
+- Pesanan dicari dari `merchant_ref`, persis sama termasuk huruf besar-kecil. Pesanan tidak dikenal, atau sudah dihapus di admin: jawaban 200 dan dicatat di log.
 - `merchant_code` tidak pernah membuat pembayaran diabaikan. Kode yang berbeda dari kode yang tercatat hanya dicatat di log dan ditampilkan sebagai peringatan di halaman pengaturan.
-- Jawaban 5xx hanya untuk gangguan sementara yang bisa pulih (kunci pesanan sibuk lebih dari 3 detik, database mati), supaya CoolPay mengirim ulang. Callback dijawab dari data yang tersimpan, tanpa memanggil API CoolPay.
+- Jawaban 5xx hanya untuk gangguan sementara yang bisa pulih (kunci pesanan sibuk lebih dari 3 detik, galat database), supaya CoolPay mengirim ulang. Galat database tidak pernah dijawab 200, juga saat pesanan dicari atau pembayaran dicatat. Callback dijawab dari data yang tersimpan, tanpa memanggil API CoolPay.
 - Pesanan harus dalam rupiah dan nominal harus sama dengan total pesanan. Bila tidak, pesanan dipindah ke status **Ditahan untuk diperiksa** (bawaan **Failed**) dan diberi catatan.
 - Setiap pasangan (`reference`, `status`) hanya diproses sekali per pesanan. Callback yang dikirim ulang diabaikan.
 - `payment.succeeded`: pesanan pindah ke status Lunas; referensi CoolPay menjadi ID transaksi pesanan. Stok dan kupon diproses OpenCart seperti metode pembayaran lain. Pembayaran yang terlambat untuk pesanan yang sudah dibatalkan tetap dicatat lunas.
 - `PAID` kedua dengan referensi lain untuk pesanan yang sudah lunas: catatan **Pembayaran ganda** di riwayat pesanan, status tidak berubah. Kembalikan dana kelebihan secara manual.
 - `payment.failed` dan `payment.expired` berlaku untuk satu tagihan, bukan untuk pesanan: pelanggan masih bisa memilih metode lain di sesi yang sama. Pesanan hanya diberi catatan dan statusnya tidak berubah.
-- Pesanan dibatalkan hanya bila semua sesi checkout-nya sudah berakhir tanpa pembayaran, dan itu diputuskan oleh cek status (lihat "Cron cek status"), tidak oleh callback.
+- Pesanan dibatalkan hanya bila semua sesi checkout-nya sudah berakhir tanpa pembayaran, dan itu diputuskan oleh cek status (lihat "Cron cek status"), tidak oleh callback. Sesi ditandai selesai hanya setelah pembayarannya tercatat; sesi yang terbaca lunas tetapi pembayarannya gagal dicatat dibaca lagi pada cek berikutnya, dan pesanan tidak dibatalkan selama ada sesi seperti itu.
 - Dua callback yang datang bersamaan untuk satu pesanan diproses bergiliran (kunci database per pesanan) dan referensi pembayaran dicatat secara atomik, jadi satu pesanan tidak pernah dilunasi dua kali.
+- Callback, cek status, dan cron tidak mengirim email: perubahan status ditulis ke riwayat tanpa memberi tahu pelanggan, dan email pesanan OpenCart (`mail/order`, `mail/order.alert`) hanya terkirim untuk pesanan baru atau bila pelanggan diberi tahu. Email pesanan baru terkirim sekali saat pelanggan menekan tombol pesan.
 
 Catatan CoolPay masuk ke riwayat pesanan tanpa memberi tahu pelanggan (hanya terlihat di admin). Tab **CoolPay** di halaman pesanan admin menampilkan sesi, referensi pembayaran, dan riwayat callback.
 
@@ -85,7 +87,7 @@ Saat **mode pemeliharaan** OpenCart aktif, toko menjawab 503, tetapi URL callbac
 
 ### Sesi checkout
 
-Satu pesanan bisa punya beberapa sesi: sesi baru dibuat bila sisa waktu sesi lama kurang dari 20 menit, tetapi tagihan di sesi lama tetap bisa dibayar sampai sesi itu sendiri berakhir. Ekstensi menyimpan semua sesi pesanan. Sebelum mengganti sesi, ekstensi membaca sesi yang masih terbuka; bila ternyata sudah dibayar, pembayaran itu dicatat dan pelanggan diarahkan ke halaman konfirmasi.
+Satu pesanan bisa punya beberapa sesi: sesi baru dibuat bila sisa waktu sesi lama kurang dari 20 menit, tetapi tagihan di sesi lama tetap bisa dibayar sampai sesi itu sendiri berakhir. Sesi baru dibuat di CoolPay tanpa kunci pesanan, lalu disimpan di bawah kunci pesanan dengan status pesanan yang dibaca ulang: bila pesanan sudah tidak menunggu pembayaran (misalnya dibatalkan cron saat itu), sesi tetap disimpan tetapi tidak dibuka untuk pelanggan, dan pelanggan melihat status pesanan yang sebenarnya. Ekstensi menyimpan semua sesi pesanan. Sebelum mengganti sesi, ekstensi membaca sesi yang masih terbuka; bila ternyata sudah dibayar, pembayaran itu dicatat dan pelanggan diarahkan ke halaman konfirmasi.
 
 Bila `Idempotency-Key` ditolak karena sudah dipakai untuk permintaan lain, atau CoolPay mengulang jawaban lama berisi sesi yang sudah (hampir) berakhir, ekstensi pindah ke nomor percobaan berikutnya, paling banyak 5 kunci per permintaan. Nomor percobaan tersimpan di pesanan dan tidak pernah mulai dari awal lagi.
 
@@ -121,7 +123,7 @@ composer compat                  # PHP_CodeSniffer: PSR-12 dan kompatibilitas PH
 COMPOSER_BIN=/path/composer.phar bin/build-zip.sh   # dist/coolpay.ocmod.zip
 ```
 
-Zip membawa library CoolPay PHP (`src/`, `init.php`, `LICENSE`) persis dari commit yang tercatat di `coolpay-php.commit`, diambil dengan `git archive` dan bukan dari working tree, jadi build ulang tidak pernah membawa kode library yang berbeda tanpa sengaja. `../coolpay-php` boleh berada di commit yang lebih baru, tetapi harus memuat commit itu; bila tidak, build berhenti.
+Zip membawa paket library CoolPay PHP persis dari commit yang tercatat di `coolpay-php.commit` (seluruh isi paket dibandingkan; file yang bertambah, hilang, atau berubah menghentikan build, begitu juga isi `vendor/` selain paket itu dan autoloader Composer), diambil dengan `git archive` dan bukan dari working tree, jadi build ulang tidak pernah membawa kode library yang berbeda tanpa sengaja. `../coolpay-php` boleh berada di commit yang lebih baru, tetapi harus memuat commit itu; bila tidak, build berhenti.
 
 Uji ujung ke ujung (Playwright) ada di folder `e2e/`. Uji ini butuh toko OpenCart 4.1 yang berjalan (bawaan `http://localhost:8083`), stack dev CoolPay lokal, dan merchant sandbox; berkas rahasia dibaca dari folder lab (`COOLPAY_LAB_DIR`). Jalankan berurutan:
 
@@ -129,7 +131,7 @@ Uji ujung ke ujung (Playwright) ada di folder `e2e/`. Uji ini butuh toko OpenCar
 cd e2e && npm ci && npx playwright test
 ```
 
-Urutan uji: `00` memasang zip lewat admin dan mengisi pengaturan, `01` membayar dengan BCA Virtual Account, `02` kupon dan ongkos kirim dibayar dengan QRIS, `03` tagihan gagal hanya diberi catatan, lalu pesanan dibatalkan oleh cron setelah semua sesi berakhir, `04` callback palsu, ulang, tidak dikenal, kode merchant lain, pesanan terhapus, pembayaran live di mode uji, mode pemeliharaan, dan pengaturan, `05` sesi dipakai lagi, diganti, dan dihitung semuanya, juga saat callback terblokir.
+Urutan uji: `00` memasang zip lewat admin dan mengisi pengaturan, `01` membayar dengan BCA Virtual Account, `02` kupon dan ongkos kirim dibayar dengan QRIS, `03` tagihan gagal hanya diberi catatan, lalu pesanan dibatalkan oleh cron setelah semua sesi berakhir, `04` callback palsu, ulang, tidak dikenal, kode merchant lain, pesanan terhapus, pembayaran live di mode uji, link pembayaran, galat database, salinan toko, mode pemeliharaan, dan pengaturan, `05` sesi dipakai lagi, diganti, dan dihitung semuanya, juga saat callback terblokir.
 
 ## Lisensi
 
