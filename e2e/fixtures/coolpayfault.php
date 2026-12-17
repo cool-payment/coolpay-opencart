@@ -3,12 +3,13 @@
 /**
  * e2e test helper, never shipped: another extension whose event fails in OpenCart's addHistory() of one order, once
  * (the order id is in the setting coolpay_e2e_fail_order). Copied into catalog/controller/event/ and registered on
- * catalog/model/checkout/order.addHistory/before by the test, and removed afterwards.
+ * catalog/model/checkout/order.addHistory/before by the test, and removed afterwards. No digits in the name: OpenCart's
+ * autoloader turns a letter-digit boundary into an underscore when it maps the class to its file.
  */
 
 namespace Opencart\Catalog\Controller\Event;
 
-class Coolpaye2efault extends \Opencart\System\Engine\Controller
+class Coolpayfault extends \Opencart\System\Engine\Controller
 {
     public function index(string &$route, array &$args): void
     {

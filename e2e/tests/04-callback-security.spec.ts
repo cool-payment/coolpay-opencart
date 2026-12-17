@@ -61,14 +61,14 @@ function eventCount(): number {
 }
 
 /** Posts a callback signed with the sandbox callback secret (or the given one). */
-const FAULT_CONTROLLER = path.join(SHOP_DIR, 'catalog', 'controller', 'event', 'coolpaye2efault.php');
+const FAULT_CONTROLLER = path.join(SHOP_DIR, 'catalog', 'controller', 'event', 'coolpayfault.php');
 
 /** Registers an event that fails once in addHistory() of the given order (e2e fixture, never shipped). */
 function installFaultEvent(orderId: number): void {
-  fs.copyFileSync(path.join(__dirname, '..', 'fixtures', 'coolpaye2efault.php'), FAULT_CONTROLLER);
+  fs.copyFileSync(path.join(__dirname, '..', 'fixtures', 'coolpayfault.php'), FAULT_CONTROLLER);
   ocJson(`
     $db->query("DELETE FROM {$p}event WHERE code = 'coolpay_e2e_fault'");
-    $db->query("INSERT INTO {$p}event SET code = 'coolpay_e2e_fault', description = 'CoolPay e2e fault', \`trigger\` = 'catalog/model/checkout/order.addHistory/before', action = 'event/coolpaye2efault', status = 1, sort_order = 0");
+    $db->query("INSERT INTO {$p}event SET code = 'coolpay_e2e_fault', description = 'CoolPay e2e fault', \`trigger\` = 'catalog/model/checkout/order.addHistory/before', action = 'event/coolpayfault', status = 1, sort_order = 0");
     $db->query("DELETE FROM {$p}setting WHERE store_id = 0 AND \`key\` = 'coolpay_e2e_fail_order'");
     $db->query("INSERT INTO {$p}setting SET store_id = 0, code = 'coolpay_e2e', \`key\` = 'coolpay_e2e_fail_order', value = '${Number(orderId)}', serialized = 0");
     echo json_encode(['ok' => true]);
