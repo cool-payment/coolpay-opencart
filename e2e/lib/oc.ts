@@ -1,5 +1,5 @@
 import { expect, type APIRequestContext, type FrameLocator, type Page } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { admin, customer, PHP, SHOP_DIR, shot, SITE_URL } from './env';
@@ -115,13 +115,144 @@ export function placedAgo(id: number, secondsAgo: number): void {
  */
 export function cronSelects(id: number): boolean {
   return ocJson<{ ids: number[] }>(`
+    ${EXTENSION_REPOSITORY}
+    $awaiting = (int) value($db, "SELECT value FROM {$p}setting WHERE store_id = 0 AND \`key\` = 'payment_coolpay_awaiting_status_id'");
+    $rows = $repository->awaitingForStatusCheck($awaiting, time() - 172800, 1000, 'sandbox');
+    echo json_encode(['ids' => array_map('intval', array_column($rows, 'order_id'))]);
+  `).ids.includes(Number(id));
+}
+
+/** The installed extension's repository as $repository, on OpenCart's own database driver (as the shop uses it). */
+const EXTENSION_REPOSITORY = `
     require_once DIR_OPENCART . 'system/library/db/mysqli.php';
     require_once DIR_EXTENSION . 'coolpay/system/library/vendor/autoload.php';
     $driver = new \\Opencart\\System\\Library\\DB\\MySQLi(DB_HOSTNAME, DB_USERNAME, DB_PASSWORD, DB_DATABASE, (int) DB_PORT);
+    $repository = new \\CoolPay\\OpenCart\\Adapter\\Repository($driver, $p, DB_DATABASE);
+`;
+
+/** Whether the cron's step for orders whose payment never started selects the order now (48 hours, the extension's own query). */
+export function neverStartedSelects(id: number): boolean {
+  return ocJson<{ ids: number[] }>(`
+    ${EXTENSION_REPOSITORY}
     $awaiting = (int) value($db, "SELECT value FROM {$p}setting WHERE store_id = 0 AND \`key\` = 'payment_coolpay_awaiting_status_id'");
-    $rows = (new \\CoolPay\\OpenCart\\Adapter\\Repository($driver, $p, DB_DATABASE))->awaitingForStatusCheck($awaiting, time() - 172800, 1000, 'sandbox');
+    $rows = $repository->neverStartedForCancel($awaiting, time() - 172800, 1000);
     echo json_encode(['ids' => array_map('intval', array_column($rows, 'order_id'))]);
   `).ids.includes(Number(id));
+}
+
+/** Adds a session to the order's session list only (the extension's repository), as a session of another mode would be. */
+export function addSessionRow(id: number, mode: 'sandbox' | 'live', expiresIn = 3600): string {
+  return ocJson<{ id: string }>(`
+    ${EXTENSION_REPOSITORY}
+    $sessionId = 'cs_e2e_' . bin2hex(random_bytes(6));
+    $row = $repository->findByOrderId(${Number(id)});
+    $repository->addSession(${Number(id)}, new \\CoolPay\\OpenCart\\CheckoutSession($sessionId, ${JSON.stringify(mode)}, (int) $row['amount'], time() + ${Number(expiresIn)}, 1));
+    echo json_encode(['id' => $sessionId]);
+  `).id;
+}
+
+export function removeSessionRows(id: number): void {
+  ocJson(`$db->query("DELETE FROM {$p}coolpay_session WHERE order_id = ${Number(id)}"); echo json_encode(['ok' => true]);`);
+}
+
+/** Sets (or clears, with null) the payment reference claimed for the order. */
+export function setPaidReference(id: number, reference: string | null): void {
+  ocJson(`
+    $value = ${reference === null ? "'NULL'" : `"'" . $db->real_escape_string(${JSON.stringify(reference)}) . "'"`};
+    $db->query("UPDATE {$p}coolpay_order SET paid_reference = $value WHERE order_id = ${Number(id)}");
+    echo json_encode(['ok' => true]);
+  `);
+}
+
+/** Where the extension's log ends now; orderLog() reads from there. */
+export function logMark(): number {
+  return ocJson<{ size: number }>(`$f = DIR_LOGS . 'coolpay.log'; clearstatcache(); echo json_encode(['size' => is_file($f) ? filesize($f) : 0]);`).size;
+}
+
+/** The extension's log lines for the order written after the mark (system/storage/logs/coolpay.log). */
+export function orderLog(id: number, mark: number): string[] {
+  return ocJson<{ lines: string[] }>(`
+    $f = DIR_LOGS . 'coolpay.log';
+    $text = is_file($f) ? (string) file_get_contents($f, false, null, ${Number(mark)}) : '';
+    $lines = array_values(array_filter(explode("\n", $text), static function (string $line): bool {
+      return strpos($line, ' order ${Number(id)} ') !== false;
+    }));
+    echo json_encode(['lines' => $lines]);
+  `).lines;
+}
+
+/**
+ * Makes CoolPay refuse every request of the store, as when the store cannot reach it: the sandbox secret key is
+ * swapped for a random one. The real key is kept inside the store (never in the test output) and put back by
+ * restoreApiKey().
+ */
+export function refuseApiKey(): void {
+  ocJson(`
+    $key = 'payment_coolpay_test_secret_key';
+    if ((string) value($db, "SELECT value FROM {$p}setting WHERE store_id = 0 AND code = 'coolpay_e2e' AND \`key\` = 'coolpay_e2e_secret_key_backup'") === '') {
+      $db->query("INSERT INTO {$p}setting (store_id, code, \`key\`, value, serialized) SELECT 0, 'coolpay_e2e', 'coolpay_e2e_secret_key_backup', value, 0 FROM {$p}setting WHERE store_id = 0 AND \`key\` = '$key'");
+    }
+    $fake = 'cp_test_sk_' . bin2hex(random_bytes(16));
+    $db->query("UPDATE {$p}setting SET value = '$fake' WHERE store_id = 0 AND \`key\` = '$key'");
+    echo json_encode(['ok' => true]);
+  `);
+}
+
+export function restoreApiKey(): void {
+  ocJson(`
+    $key = 'payment_coolpay_test_secret_key';
+    $backup = (string) value($db, "SELECT value FROM {$p}setting WHERE store_id = 0 AND code = 'coolpay_e2e' AND \`key\` = 'coolpay_e2e_secret_key_backup'");
+    if ($backup !== '') {
+      $db->query("UPDATE {$p}setting SET value = '" . $db->real_escape_string($backup) . "' WHERE store_id = 0 AND \`key\` = '$key'");
+      $db->query("DELETE FROM {$p}setting WHERE store_id = 0 AND code = 'coolpay_e2e' AND \`key\` = 'coolpay_e2e_secret_key_backup'");
+    }
+    echo json_encode(['ok' => $backup !== '']);
+  `);
+}
+
+/**
+ * Plays the payment page in a race with the cron: takes the order lock, waits until the cron has picked the order
+ * (its claim sets last_checked_at, right before it waits for the lock), stores a new session under the lock as the
+ * payment page does, then lets the lock go. Returns what the cron answered and the id of the stored session.
+ */
+export async function storeSessionWhileCronWaits<T>(id: number, cron: () => Promise<T>): Promise<{ cron: T; sessionId: string }> {
+  const child = spawn(PHP, [RUNNER, SHOP_DIR], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let out = '';
+  let err = '';
+  child.stdout.on('data', (chunk) => (out += chunk));
+  child.stderr.on('data', (chunk) => (err += chunk));
+  const exited = new Promise<number | null>((resolve) => child.on('close', resolve));
+  child.stdin.end(`
+    ${EXTENSION_REPOSITORY}
+    $id = ${Number(id)};
+    if (!$repository->lock($id, 10)) {
+      throw new RuntimeException('The order lock could not be taken.');
+    }
+    echo json_encode(['locked' => true]), "\n";
+    fflush(STDOUT);
+    $claimed = false;
+    $until = microtime(true) + 60;
+    while (!$claimed && microtime(true) < $until) {
+      $claimed = value($db, "SELECT last_checked_at FROM {$p}coolpay_order WHERE order_id = $id") !== null;
+      if (!$claimed) {
+        usleep(50000);
+      }
+    }
+    $sessionId = 'cs_e2e_race_' . bin2hex(random_bytes(6));
+    if ($claimed) {
+      $row = $repository->findByOrderId($id);
+      $repository->storeSession($id, new \\CoolPay\\OpenCart\\CheckoutSession($sessionId, 'sandbox', (int) $row['amount'], time() + 3600, 1), 'e2e_' . bin2hex(random_bytes(8)));
+    }
+    $repository->unlock($id);
+    echo json_encode(['claimed' => $claimed, 'session' => $sessionId]), "\n";
+  `);
+  await expect.poll(() => out.includes('"locked"') || err !== '', { timeout: 30_000, intervals: [100] }).toBe(true);
+  expect(err).toBe('');
+  const answer = await cron();
+  expect(await exited).toBe(0);
+  const last = JSON.parse(out.trim().split('\n').pop()!) as { claimed: boolean; session: string };
+  expect(last.claimed, 'the cron picked the order while the lock was held').toBe(true);
+  return { cron: answer, sessionId: last.session };
 }
 
 const FAULT_CONTROLLER = path.join(SHOP_DIR, 'catalog', 'controller', 'event', 'coolpayfault.php');
@@ -263,14 +394,7 @@ export async function checkoutToPayment(page: Page): Promise<void> {
 
 /** Chooses "Bayar dengan CoolPay" and confirms the order. Returns the new order ID. */
 export async function chooseCoolPayAndOrder(page: Page, screenshot?: string): Promise<number> {
-  await page.locator('#button-payment-methods').click();
-  const modal = page.locator('#modal-payment');
-  await expect(modal).toBeVisible();
-  await expect(modal.getByText('Bayar dengan CoolPay').first()).toBeVisible();
-  await modal.locator('#input-payment-method-coolpay-coolpay').check();
-  await page.locator('#button-payment-method').click();
-  await expect(modal).toBeHidden();
-  await expect(page.locator('#input-payment-method')).toHaveValue('Bayar dengan CoolPay');
+  await chooseCoolPay(page);
   const confirm = page.locator('#coolpay-confirm');
   await expect(confirm).toContainText('QRIS dan Virtual Account');
   if (screenshot) {
@@ -288,6 +412,39 @@ export async function chooseCoolPayAndOrder(page: Page, screenshot?: string): Pr
   const id = Number(new URL(page.url()).searchParams.get('order_id'));
   expect(id).toBeGreaterThan(0);
   return id;
+}
+
+async function chooseCoolPay(page: Page): Promise<void> {
+  await page.locator('#button-payment-methods').click();
+  const modal = page.locator('#modal-payment');
+  await expect(modal).toBeVisible();
+  await expect(modal.getByText('Bayar dengan CoolPay').first()).toBeVisible();
+  await modal.locator('#input-payment-method-coolpay-coolpay').check();
+  await page.locator('#button-payment-method').click();
+  await expect(modal).toBeHidden();
+  await expect(page.locator('#input-payment-method')).toHaveValue('Bayar dengan CoolPay');
+}
+
+/**
+ * Places the order like chooseCoolPayAndOrder(), but the customer leaves before the payment page loads: the
+ * payment page is never requested from the shop, so the order gets no checkout session. Returns the order ID and the
+ * payment page URL the customer did not open.
+ */
+export async function chooseCoolPayAndLeave(page: Page): Promise<{ id: number; payUrl: string }> {
+  let payUrl = '';
+  const pay = (url: URL) => url.searchParams.get('route') === 'extension/coolpay/payment/coolpay.pay';
+  await page.route(pay, async (route) => {
+    payUrl = route.request().url();
+    await route.fulfill({ status: 200, contentType: 'text/html', body: '<p id="coolpay-e2e-left">left</p>' });
+  });
+  await chooseCoolPay(page);
+  await page.locator('#coolpay-confirm #button-confirm').click();
+  await expect(page.locator('#coolpay-e2e-left')).toBeAttached();
+  await page.unroute(pay);
+  const target = new URL(payUrl);
+  const id = Number(target.searchParams.get('order_id'));
+  expect(id).toBeGreaterThan(0);
+  return { id, payUrl: target.pathname + target.search };
 }
 
 // ---------------------------------------------------------------- CoolPay popup
