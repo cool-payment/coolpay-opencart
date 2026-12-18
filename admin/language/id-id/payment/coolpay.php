@@ -77,7 +77,7 @@ $_['help_prefix']                   = 'Dikirim ke CoolPay di depan ID pesanan, m
 $_['help_statuses']                 = 'CoolPay memindahkan pesanan ke status ini. Status menunggu pembayaran dibuat saat ekstensi dipasang.';
 $_['help_debug']                    = 'Mencatat setiap langkah CoolPay di system/storage/logs/coolpay.log. Kunci dan rahasia selalu disembunyikan. Galat selalu dicatat.';
 $_['help_callback_url']             = 'Isi URL ini di Dashboard CoolPay, menu Integrasi, URL callback. CoolPay mengirim hasil pembayaran ke sana.';
-$_['help_cron_url']                 = 'Wajib. Panggil URL ini tiap 5 menit dari cron di server Anda. URL ini memeriksa pesanan 48 jam terakhir yang masih menunggu pembayaran: mencatat pembayaran yang callback-nya tidak sampai, dan membatalkan pesanan yang waktu pembayarannya sudah habis.';
+$_['help_cron_url']                 = 'Wajib. Panggil URL ini tiap 5 menit dari cron di server Anda. URL ini memeriksa pesanan yang masih menunggu pembayaran sampai 48 jam setelah sesi pembayaran terakhirnya berakhir: mencatat pembayaran yang callback-nya tidak sampai, dan membatalkan pesanan yang waktu pembayarannya sudah habis.';
 
 // Button
 $_['button_test']                   = 'Tes koneksi';

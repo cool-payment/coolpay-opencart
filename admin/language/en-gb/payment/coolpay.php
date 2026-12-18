@@ -77,7 +77,7 @@ $_['help_prefix']                   = 'Sent to CoolPay before the order ID, for 
 $_['help_statuses']                 = 'CoolPay moves an order to these statuses. The awaiting status was created when the extension was installed.';
 $_['help_debug']                    = 'Writes every CoolPay step to system/storage/logs/coolpay.log. Keys and secrets are always hidden. Errors are always written.';
 $_['help_callback_url']             = 'Enter this URL in the CoolPay Dashboard, Integration menu, Callback URL. CoolPay sends payment results there.';
-$_['help_cron_url']                 = 'Required. Call this URL every 5 minutes from a cron job of your server. It checks orders from the last 48 hours that still await payment: it applies payments whose callback did not arrive, and cancels orders whose payment time has ended.';
+$_['help_cron_url']                 = 'Required. Call this URL every 5 minutes from a cron job of your server. It checks orders that still await payment until 48 hours after their last payment session ended: it applies payments whose callback did not arrive, and cancels orders whose payment time has ended.';
 
 // Button
 $_['button_test']                   = 'Test connection';

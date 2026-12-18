@@ -332,25 +332,34 @@ final class Repository
     }
 
     /**
-     * Orders still awaiting payment, created after $since, with a session of the active mode (the only mode the
-     * shop's key can read), least recently checked first. Filtering the mode here, not in the caller, keeps orders of
-     * the other mode from filling every batch. An order whose payment reference is claimed but that still awaits
-     * payment stays in: the check finishes its payment.
+     * Orders that the status check still follows, least recently checked first: the order awaits payment, it has a
+     * session of the active mode (the only mode the store's key can read; filtering the mode here, not in the caller,
+     * keeps orders of the other mode from filling every batch), and either
+     * - one of its sessions (the newest on the order row, or any in the session table, of any mode) ends after
+     *   $sessionsEndAfter (a unix time): the window follows the order's newest session, not the day it was placed,
+     *   because the payment page gives an awaiting order of any age a new session; or
+     * - its payment reference is claimed: finishing a recorded payment never times out.
+     *
+     * The session conditions are correlated scalar subqueries, not EXISTS: MariaDB evaluates them per order through
+     * the (order, session) key, after the awaiting orders are found by their status index, where an EXISTS may be
+     * turned into a scan of the whole session table.
      *
      * @return list<array<string, mixed>>
      */
-    public function awaitingForStatusCheck(int $awaitingStatusId, string $since, int $limit, string $mode): array
+    public function awaitingForStatusCheck(int $awaitingStatusId, int $sessionsEndAfter, int $limit, string $mode): array
     {
         $mode = $this->db->escape($mode);
         $query = $this->select('SELECT c.* FROM `' . $this->table(self::ORDER_TABLE) . '` c
             INNER JOIN `' . $this->prefix . 'order` o ON o.`order_id` = c.`order_id`
             WHERE o.`order_status_id` = ' . $awaitingStatusId . "
-              AND c.`date_added` >= '" . $this->db->escape($since) . "'
-              AND (c.`session_mode` = '" . $mode . "' OR EXISTS (
-                SELECT 1 FROM `" . $this->table(self::SESSION_TABLE) . "` s
-                WHERE s.`order_id` = c.`order_id` AND s.`mode` = '" . $mode . "'))
+              AND (c.`session_mode` = '" . $mode . "' OR (
+                SELECT COUNT(*) FROM `" . $this->table(self::SESSION_TABLE) . "` s
+                WHERE s.`order_id` = c.`order_id` AND s.`mode` = '" . $mode . "') > 0)
+              AND (c.`paid_reference` IS NOT NULL OR GREATEST(COALESCE(c.`session_expires_at`, 0), COALESCE((
+                SELECT MAX(e.`expires_at`) FROM `" . $this->table(self::SESSION_TABLE) . '` e
+                WHERE e.`order_id` = c.`order_id`), 0)) > ' . $sessionsEndAfter . ')
             ORDER BY c.`last_checked_at` IS NULL DESC, c.`last_checked_at` ASC
-            LIMIT " . $limit);
+            LIMIT ' . $limit);
 
         return $query->rows;
     }

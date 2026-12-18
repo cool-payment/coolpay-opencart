@@ -34,6 +34,7 @@ use CoolPay\OpenCart\StatusChecker;
 class Coolpay extends \Opencart\System\Engine\Controller
 {
     private const ROUTE = 'extension/coolpay/payment/coolpay';
+    /** The cron follows an awaiting order until 48 hours after its newest session ended (claimed payments: always). */
     private const CRON_WINDOW_SECONDS = 172800;
     private const CRON_BATCH = 50;
 
@@ -314,8 +315,9 @@ class Coolpay extends \Opencart\System\Engine\Controller
     }
 
     /**
-     * Re-checks every order of the last 48 hours that still awaits payment: applies payments whose callback did not
-     * arrive (a firewall), and cancels orders whose sessions all ended unpaid. Required; protected by the token shown
+     * Re-checks the orders that still await payment, until 48 hours after their newest session ended (orders with a
+     * claimed payment: always): applies payments whose callback did not arrive (a firewall), and cancels orders whose
+     * sessions all ended unpaid. Required; protected by the token shown
      * in the admin settings, which also shows when it last ran.
      */
     public function cron(): void
@@ -339,9 +341,9 @@ class Coolpay extends \Opencart\System\Engine\Controller
         $repository = $coolpay->repository();
         $checker = $coolpay->statusChecker($this->model_checkout_order);
         $mode = $coolpay->settings()->mode();
-        $since = date('Y-m-d H:i:s', time() - self::CRON_WINDOW_SECONDS);
+        $sessionsEndAfter = time() - self::CRON_WINDOW_SECONDS;
         $summary = ['checked' => 0, 'changed' => 0, 'open' => 0, 'errors' => 0];
-        foreach ($repository->awaitingForStatusCheck($coolpay->statusIds()['awaiting'], $since, self::CRON_BATCH, $mode) as $row) {
+        foreach ($repository->awaitingForStatusCheck($coolpay->statusIds()['awaiting'], $sessionsEndAfter, self::CRON_BATCH, $mode) as $row) {
             $orderId = (int) $row['order_id'];
             if (!$repository->claimStatusCheck($orderId, time(), StatusChecker::MIN_INTERVAL_SECONDS)) {
                 continue;
