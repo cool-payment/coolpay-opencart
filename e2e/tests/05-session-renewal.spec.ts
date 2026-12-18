@@ -8,11 +8,15 @@ import {
   checkoutToPayment,
   chooseBcaVa,
   chooseCoolPayAndOrder,
+  cronSelects,
   customerLogin,
+  installFaultEvent,
   order,
+  placedAgo,
   popupFrame,
   ocJson,
   productId,
+  removeFaultEvent,
   resetCustomerCart,
   runCron,
   unblockCallbacks,
@@ -24,10 +28,11 @@ import {
  * An abandoned checkout that comes back: the stored session is reused while 20 minutes or more remain; with less,
  * the extension asks CoolPay for a new session with the next Idempotency-Key (the old key would replay the old session).
  * Every session of the order is kept: a bill of an older session can still be paid until that session ends, and the
- * status check finds such a payment even when callbacks never arrive.
+ * status check finds such a payment even when callbacks never arrive, also on an order placed days ago, and finishes
+ * a payment whose reference was claimed before the store failed to mark the order paid, however old the order is.
  */
 test('every session of an order counts: reuse, renewal, and payments found by the status check while callbacks are blocked', async ({ page, browser, request }) => {
-  test.setTimeout(600_000);
+  test.setTimeout(900_000);
   resetCustomerCart();
   await customerLogin(page);
   await addToCart(page, productId('KOPI-01'));
@@ -78,19 +83,30 @@ test('every session of an order counts: reuse, renewal, and payments found by th
   const otherVa = await chooseBcaVa(await waitForMethods(page));
   await page.goto('about:blank');
 
+  // A third order, also paid while callbacks are blocked.
+  resetCustomerCart();
+  await addToCart(page, productId('KOPI-01'));
+  await checkoutToPayment(page);
+  const thirdId = await chooseCoolPayAndOrder(page);
+  const thirdVa = await chooseBcaVa(await waitForMethods(page));
+  await page.goto('about:blank');
+
   const dashboard = await dashboardContext(browser);
   const dash = await dashboard.newPage();
   blockCallbacks();
   let refs: string[] = [];
+  let faultInstalled = false;
   try {
     // The customer pays the bill of the OLD session of the first order, then the bill of the second order, while
     // the shop refuses every callback (a firewall in front of the shop).
     const oldRef = await payInSimulator(dash, oldVa);
     const otherRef = await payInSimulator(dash, otherVa);
-    refs = [oldRef, otherRef];
+    const thirdRef = await payInSimulator(dash, thirdVa);
+    refs = [oldRef, otherRef, thirdRef];
     await expect.poll(() => callbackStatuses(dashboard, oldRef), { timeout: 90_000, intervals: [2000, 3000, 5000] }).toContain('retrying');
     expect(order(id).state).toBe(renewed.states.awaiting);
     expect(order(otherId).state).toBe(renewed.states.awaiting);
+    expect(order(thirdId).state).toBe(renewed.states.awaiting);
 
     // The customer of the second order comes back when its session has 10 minutes left: before making a new
     // session, the extension reads the stored one, finds the payment, and shows the confirmation. No new session.
@@ -106,16 +122,58 @@ test('every session of an order counts: reuse, renewal, and payments found by th
     expect(other.coolpay!.paid_reference).toBe(otherRef);
     expect(other.events).toEqual([expect.objectContaining({ reference: otherRef, status: 'PAID', action: 'mark_paid', source: 'status_check' })]);
 
-    // The cron reads every open session of the first order and finds the payment on the old one.
+    // The cron reads every open session of the first order and finds the payment on the old one. The order was placed
+    // 49 hours ago: the cron follows an order by its sessions (the newest one is still open), not by that day.
+    placedAgo(id, 49 * 3600);
+    expect(cronSelects(id)).toBe(true);
+    // In the same run another extension fails in addHistory() of the third order, after its reference is claimed:
+    // an error; the order still awaits payment and its session stays open, to be read again.
+    faultInstalled = true;
+    installFaultEvent(thirdId);
     allowStatusCheck(id);
+    allowStatusCheck(thirdId);
     await runCron(request);
     const paid = await waitForOrderState(id, 'paid', 10_000);
     expect(paid.coolpay!.paid_reference).toBe(oldRef);
     expect(paid.transactionId).toBe(oldRef);
     expect(paid.events).toEqual([expect.objectContaining({ reference: oldRef, status: 'PAID', action: 'mark_paid', source: 'status_check' })]);
     expect(paid.sessions.find((s) => s.session_id === first.session_id)!.status).toBe('completed');
+    let third = order(thirdId);
+    expect(third.state).toBe(renewed.states.awaiting);
+    expect(third.coolpay!.paid_reference).toBe(thirdRef);
+    expect(third.history.filter((h) => h.status === renewed.states.paid)).toEqual([]);
+    expect(third.events).toEqual([]);
+    expect(third.sessions.map((s) => s.status)).toEqual(['open']);
+
+    // Days later: the order was placed 72 hours ago and its only session ended 49 hours ago. The claimed reference
+    // alone keeps it in the cron's set (finishing a recorded payment never times out): without the claim the cron
+    // would not select it.
+    placedAgo(thirdId, 72 * 3600);
+    ageSessions(thirdId, undefined, 49 * 3600);
+    expect(cronSelects(thirdId)).toBe(true);
+    ocJson(`$db->query("UPDATE {$p}coolpay_order SET paid_reference = NULL WHERE order_id = ${thirdId}"); echo json_encode(['ok' => true]);`);
+    expect(cronSelects(thirdId)).toBe(false);
+    ocJson(`$db->query("UPDATE {$p}coolpay_order SET paid_reference = '" . $db->real_escape_string(${JSON.stringify(thirdRef)}) . "' WHERE order_id = ${thirdId}"); echo json_encode(['ok' => true]);`);
+    expect(cronSelects(thirdId)).toBe(true);
+
+    // The cron reads the session again, finds the payment with the claimed reference, and finishes it: paid, one
+    // paid history entry with the paid note, the transaction id, the session completed.
+    await runCron(request);
+    third = await waitForOrderState(thirdId, 'paid', 10_000);
+    const paidEntries = third.history.filter((h) => h.status === renewed.states.paid);
+    expect(paidEntries).toHaveLength(1);
+    expect(paidEntries[0].comment).toContain(`CoolPay: pembayaran diterima, referensi ${thirdRef}`);
+    expect(third.transactionId).toBe(thirdRef);
+    expect(third.events).toEqual([expect.objectContaining({ reference: thirdRef, status: 'PAID', action: 'mark_paid', reason: 'repair_paid', source: 'status_check' })]);
+    expect(third.sessions.map((s) => s.status)).toEqual(['completed']);
   } finally {
-    unblockCallbacks();
+    try {
+      if (faultInstalled) {
+        removeFaultEvent();
+      }
+    } finally {
+      unblockCallbacks();
+    }
   }
 
   // Once the shop answers again, CoolPay's retries arrive and are recognised as already processed.
@@ -124,5 +182,6 @@ test('every session of an order counts: reuse, renewal, and payments found by th
   }
   expect(order(id).events).toHaveLength(1);
   expect(order(otherId).events).toHaveLength(1);
+  expect(order(thirdId).events).toHaveLength(1);
   await dashboard.close();
 });

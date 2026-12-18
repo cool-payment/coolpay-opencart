@@ -1,5 +1,6 @@
 import { expect, type APIRequestContext, type FrameLocator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { admin, customer, PHP, SHOP_DIR, shot, SITE_URL } from './env';
 
@@ -96,6 +97,54 @@ export function ageSessions(id: number, sessionIds?: string[], secondsAgo = 7200
 /** Lets the next status check of the order run now (one check per order every 10 seconds). */
 export function allowStatusCheck(id: number): void {
   ocJson(`$db->query("UPDATE {$p}coolpay_order SET last_checked_at = NULL WHERE order_id = ${Number(id)}"); echo json_encode(['ok' => true]);`);
+}
+
+/** Moves the day the order was placed (the order and its CoolPay row) into the past. */
+export function placedAgo(id: number, secondsAgo: number): void {
+  ocJson(`
+    $when = date('Y-m-d H:i:s', time() - ${Number(secondsAgo)});
+    $db->query("UPDATE {$p}order SET date_added = '$when' WHERE order_id = ${Number(id)}");
+    $db->query("UPDATE {$p}coolpay_order SET date_added = '$when' WHERE order_id = ${Number(id)}");
+    echo json_encode(['ok' => true]);
+  `);
+}
+
+/**
+ * Whether the cron's query selects the order now: the installed extension's repository on OpenCart's own database
+ * driver, the cron's 48-hour window, the awaiting status, and test mode (the lab store's mode).
+ */
+export function cronSelects(id: number): boolean {
+  return ocJson<{ ids: number[] }>(`
+    require_once DIR_OPENCART . 'system/library/db/mysqli.php';
+    require_once DIR_EXTENSION . 'coolpay/system/library/vendor/autoload.php';
+    $driver = new \\Opencart\\System\\Library\\DB\\MySQLi(DB_HOSTNAME, DB_USERNAME, DB_PASSWORD, DB_DATABASE, (int) DB_PORT);
+    $awaiting = (int) value($db, "SELECT value FROM {$p}setting WHERE store_id = 0 AND \`key\` = 'payment_coolpay_awaiting_status_id'");
+    $rows = (new \\CoolPay\\OpenCart\\Adapter\\Repository($driver, $p, DB_DATABASE))->awaitingForStatusCheck($awaiting, time() - 172800, 1000, 'sandbox');
+    echo json_encode(['ids' => array_map('intval', array_column($rows, 'order_id'))]);
+  `).ids.includes(Number(id));
+}
+
+const FAULT_CONTROLLER = path.join(SHOP_DIR, 'catalog', 'controller', 'event', 'coolpayfault.php');
+
+/** Registers an event that fails once in addHistory() of the given order (e2e fixture, never shipped). */
+export function installFaultEvent(orderId: number): void {
+  fs.copyFileSync(path.join(__dirname, '..', 'fixtures', 'coolpayfault.php'), FAULT_CONTROLLER);
+  ocJson(`
+    $db->query("DELETE FROM {$p}event WHERE code = 'coolpay_e2e_fault'");
+    $db->query("INSERT INTO {$p}event SET code = 'coolpay_e2e_fault', description = 'CoolPay e2e fault', \`trigger\` = 'catalog/model/checkout/order.addHistory/before', action = 'event/coolpayfault', status = 1, sort_order = 0");
+    $db->query("DELETE FROM {$p}setting WHERE store_id = 0 AND \`key\` = 'coolpay_e2e_fail_order'");
+    $db->query("INSERT INTO {$p}setting SET store_id = 0, code = 'coolpay_e2e', \`key\` = 'coolpay_e2e_fail_order', value = '${Number(orderId)}', serialized = 0");
+    echo json_encode(['ok' => true]);
+  `);
+}
+
+export function removeFaultEvent(): void {
+  ocJson(`
+    $db->query("DELETE FROM {$p}event WHERE code = 'coolpay_e2e_fault'");
+    $db->query("DELETE FROM {$p}setting WHERE store_id = 0 AND \`key\` = 'coolpay_e2e_fail_order'");
+    echo json_encode(['ok' => true]);
+  `);
+  fs.rmSync(FAULT_CONTROLLER, { force: true });
 }
 
 /**
