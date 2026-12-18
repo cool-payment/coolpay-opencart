@@ -364,6 +364,28 @@ final class Repository
         return $query->rows;
     }
 
+    /**
+     * Orders whose payment never started, least recently checked first: the order awaits payment, its CoolPay row
+     * was made before $placedBefore (a unix time), and it never had a checkout session in any mode (nothing on the
+     * row, no row in the session table) nor a claimed payment. Nothing is read from CoolPay for them.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function neverStartedForCancel(int $awaitingStatusId, int $placedBefore, int $limit): array
+    {
+        $query = $this->select('SELECT c.* FROM `' . $this->table(self::ORDER_TABLE) . '` c
+            INNER JOIN `' . $this->prefix . 'order` o ON o.`order_id` = c.`order_id`
+            WHERE o.`order_status_id` = ' . $awaitingStatusId . "
+              AND c.`date_added` < '" . $this->db->escape(date('Y-m-d H:i:s', $placedBefore)) . "'
+              AND c.`session_id` IS NULL AND c.`session_expires_at` IS NULL AND c.`session_mode` IS NULL
+              AND c.`paid_reference` IS NULL
+              AND (SELECT COUNT(*) FROM `" . $this->table(self::SESSION_TABLE) . '` s WHERE s.`order_id` = c.`order_id`) = 0
+            ORDER BY c.`last_checked_at` IS NULL DESC, c.`last_checked_at` ASC
+            LIMIT ' . $limit);
+
+        return $query->rows;
+    }
+
     public function lock(int $orderId, int $timeout = self::LOCK_TIMEOUT_SECONDS): bool
     {
         $query = $this->select("SELECT GET_LOCK('" . $this->db->escape($this->lockName($orderId)) . "', " . $timeout . ') AS `locked`');

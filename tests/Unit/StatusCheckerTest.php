@@ -9,6 +9,7 @@ use CoolPay\OpenCart\CheckoutSession;
 use CoolPay\OpenCart\Logger;
 use CoolPay\OpenCart\OrderSnapshot;
 use CoolPay\OpenCart\PaymentProcessor;
+use CoolPay\OpenCart\SessionRecorder;
 use CoolPay\OpenCart\Settings;
 use CoolPay\OpenCart\StatusChecker;
 use CoolPay\OpenCart\Tests\Support\FakeOrderStore;
@@ -410,6 +411,123 @@ final class StatusCheckerTest extends TestCase
     {
         self::assertNull($this->checker()->checkOrder(31, 'OC-31', 'sandbox', self::NOW));
         self::assertSame([], $this->reads);
+    }
+
+    public function testAnOrderWhosePaymentNeverStartedIsCancelledWithoutReadingCoolPay(): void
+    {
+        // No session in any mode (the customer left before the payment page made one): nothing to read.
+        $result = $this->checker()->cancelNeverStarted('OC-31', 'sandbox');
+        $again = $this->checker()->cancelNeverStarted('OC-31', 'sandbox');
+
+        self::assertSame(['result' => 'applied', 'action' => 'cancel', 'reason' => 'never_started', 'order_id' => 31], $result);
+        self::assertSame('duplicate', $again['result']);
+        self::assertSame([], $this->reads, 'no CoolPay request');
+        self::assertSame(OrderSnapshot::STATE_CANCELLED, $this->store->orders[31]['state']);
+        self::assertSame(['CoolPay: pembayaran pesanan ini tidak pernah dimulai (tidak ada sesi pembayaran yang dibuat) dan batas waktunya sudah lewat. Pesanan dibatalkan.'], $this->store->notes[31]);
+        self::assertSame(['order_id' => 31, 'action' => 'cancel', 'reason' => 'never_started'], $this->store->events['31|never_started|EXPIRED']);
+        self::assertSame([['state' => OrderSnapshot::STATE_CANCELLED, 'comment' => 'CoolPay: pembayaran pesanan ini tidak pernah dimulai (tidak ada sesi pembayaran yang dibuat) dan batas waktunya sudah lewat. Pesanan dibatalkan.']], $this->store->history[31]);
+        self::assertSame(0, $this->store->locks, 'the lock is released');
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: bool}>
+     */
+    public static function startedSessions(): array
+    {
+        return [
+            'sandbox session' => ['sandbox', false],
+            'live session (the shop is in test mode)' => ['live', false],
+            'current session only' => ['sandbox', true],
+        ];
+    }
+
+    /**
+     * @dataProvider startedSessions
+     */
+    public function testAnOrderWithASessionOfAnyModeIsNotCancelledAsNeverStarted(string $mode, bool $currentOnly): void
+    {
+        if ($currentOnly) {
+            $this->store->current[31] = ['id' => 'sess-1', 'token' => 'tok', 'attempt' => 1];
+        } else {
+            $this->session('sess-1', -7200, $mode);
+        }
+
+        $result = $this->checker()->cancelNeverStarted('OC-31', 'sandbox');
+
+        self::assertSame('ignored', $result['result']);
+        self::assertSame('session_started', $result['reason']);
+        self::assertSame([], $this->reads);
+        self::assertSame(OrderSnapshot::STATE_AWAITING, $this->store->orders[31]['state']);
+        self::assertSame([], $this->store->notes);
+        self::assertSame([], $this->store->events, 'nothing recorded: the status check of its sessions decides');
+    }
+
+    public function testAnOrderWithAClaimedPaymentIsNotCancelledAsNeverStarted(): void
+    {
+        $this->store->orders[31]['paid_reference'] = 'TEST-0050';
+
+        $result = $this->checker()->cancelNeverStarted('OC-31', 'sandbox');
+
+        self::assertSame('ignored', $result['result']);
+        self::assertSame('failure_after_payment', $result['reason']);
+        self::assertSame(OrderSnapshot::STATE_AWAITING, $this->store->orders[31]['state']);
+        self::assertNotContains('cancel', $this->store->calls);
+        self::assertSame([], $this->store->notes);
+    }
+
+    public function testASessionStoredBetweenSelectionAndLockKeepsTheOrderAwaiting(): void
+    {
+        // The cron picked the order while it had no session; the payment page stored one (under the lock) before the
+        // cron took the lock. The payment page wins: its customer got the token.
+        self::assertTrue($this->recorder()->record(31, new CheckoutSession('sess-1', 'sandbox', 135000, self::NOW + 3600, 1), 'tok-1', []));
+
+        $result = $this->checker()->cancelNeverStarted('OC-31', 'sandbox');
+
+        self::assertSame('ignored', $result['result']);
+        self::assertSame('session_started', $result['reason']);
+        self::assertSame(OrderSnapshot::STATE_AWAITING, $this->store->orders[31]['state']);
+        self::assertSame([], $this->store->notes);
+        self::assertSame([], $this->store->events);
+        self::assertSame('sess-1', $this->store->currentSessionId(31));
+    }
+
+    public function testThePaymentPageGetsNoTokenAfterANeverStartedCancel(): void
+    {
+        // The cron cancelled first; the session the payment page made meanwhile is recorded, but no token is given.
+        $this->checker()->cancelNeverStarted('OC-31', 'sandbox');
+
+        self::assertFalse($this->recorder()->record(31, new CheckoutSession('sess-1', 'sandbox', 135000, self::NOW + 3600, 1), 'tok-1', []));
+        self::assertSame(OrderSnapshot::STATE_CANCELLED, $this->store->orders[31]['state']);
+        self::assertSame(['sess-1'], CheckoutSession::ids($this->store->sessions(31)));
+    }
+
+    public function testAnOrderNoLongerAwaitingPaymentIsNotCancelledAsNeverStarted(): void
+    {
+        $this->store->orders[31]['state'] = OrderSnapshot::STATE_OTHER;
+
+        $result = $this->checker()->cancelNeverStarted('OC-31', 'sandbox');
+
+        self::assertSame('not_awaiting', $result['reason']);
+        self::assertSame(OrderSnapshot::STATE_OTHER, $this->store->orders[31]['state']);
+        self::assertSame([], $this->store->notes);
+    }
+
+    public function testANotedLivePaymentKeepsANeverStartedOrderAwaiting(): void
+    {
+        $this->store->events['31|PAY-0005|LIVE_IGNORED'] = ['order_id' => 31, 'action' => 'note', 'reason' => 'live_payment_in_test_mode'];
+
+        $result = $this->checker()->cancelNeverStarted('OC-31', 'sandbox');
+
+        self::assertSame('note', $result['action']);
+        self::assertSame('live_payment_noted', $result['reason']);
+        self::assertSame(OrderSnapshot::STATE_AWAITING, $this->store->orders[31]['state']);
+        self::assertSame(['CoolPay: pembayaran pesanan ini tidak pernah dimulai dan batas waktunya sudah lewat, tetapi pesanan tidak dibatalkan otomatis karena ada pembayaran live yang tercatat di catatan pesanan ini. Periksa pembayaran itu, lalu ubah status pesanan secara manual.'], $this->store->notes[31]);
+    }
+
+    private function recorder(): SessionRecorder
+    {
+        return new SessionRecorder($this->store, new Logger(static function (): void {
+        }, false));
     }
 
     public function testStatusCheckIsRateLimitedPerOrder(): void

@@ -29,14 +29,22 @@ use CoolPay\OpenCart\StatusChecker;
  * - status(): payment status as JSON for those pages (key-protected);
  * - callback(): CoolPay callbacks (signature-verified raw body);
  * - cron(): token-protected status check of orders that still await payment (required: it also cancels orders
- *   whose sessions all ended unpaid).
+ *   whose sessions all ended unpaid, and orders whose payment never started).
  */
 class Coolpay extends \Opencart\System\Engine\Controller
 {
     private const ROUTE = 'extension/coolpay/payment/coolpay';
-    /** The cron follows an awaiting order until 48 hours after its newest session ended (claimed payments: always). */
+    /**
+     * The cron follows an awaiting order until 48 hours after its newest session ended (claimed payments: always), and
+     * cancels an order whose payment never started once its CoolPay row is 48 hours old.
+     */
     private const CRON_WINDOW_SECONDS = 172800;
     private const CRON_BATCH = 50;
+    /**
+     * Orders whose payment never started, per run: a step of its own after the status checks, so they never take the
+     * place of an order that needs a CoolPay read. Each one is a status change (stock, e-mail), not a read.
+     */
+    private const CRON_NEVER_STARTED_BATCH = 20;
 
     /** @var Extension|null */
     private $coolpay;
@@ -317,7 +325,8 @@ class Coolpay extends \Opencart\System\Engine\Controller
     /**
      * Re-checks the orders that still await payment, until 48 hours after their newest session ended (orders with a
      * claimed payment: always): applies payments whose callback did not arrive (a firewall), and cancels orders whose
-     * sessions all ended unpaid. Required; protected by the token shown
+     * sessions all ended unpaid. Then it cancels, without reading CoolPay, orders older than 48 hours whose payment
+     * never started (no checkout session at all). Required; protected by the token shown
      * in the admin settings, which also shows when it last ran.
      */
     public function cron(): void
@@ -342,6 +351,7 @@ class Coolpay extends \Opencart\System\Engine\Controller
         $checker = $coolpay->statusChecker($this->model_checkout_order);
         $mode = $coolpay->settings()->mode();
         $sessionsEndAfter = time() - self::CRON_WINDOW_SECONDS;
+        $placedBefore = $sessionsEndAfter;
         $summary = ['checked' => 0, 'changed' => 0, 'open' => 0, 'errors' => 0];
         foreach ($repository->awaitingForStatusCheck($coolpay->statusIds()['awaiting'], $sessionsEndAfter, self::CRON_BATCH, $mode) as $row) {
             $orderId = (int) $row['order_id'];
@@ -359,6 +369,20 @@ class Coolpay extends \Opencart\System\Engine\Controller
             } catch (\Throwable $e) {
                 ++$summary['errors'];
                 $coolpay->logger()->warning('Cron status check for order ' . $orderId . ' failed: ' . $e->getMessage(), $orderId);
+            }
+        }
+        foreach ($repository->neverStartedForCancel($coolpay->statusIds()['awaiting'], $placedBefore, self::CRON_NEVER_STARTED_BATCH) as $row) {
+            $orderId = (int) $row['order_id'];
+            if (!$repository->claimStatusCheck($orderId, time(), StatusChecker::MIN_INTERVAL_SECONDS)) {
+                continue;
+            }
+            ++$summary['checked'];
+            try {
+                $result = $checker->cancelNeverStarted((string) $row['merchant_ref'], $mode);
+                ++$summary[$result['result'] === 'applied' ? 'changed' : 'open'];
+            } catch (\Throwable $e) {
+                ++$summary['errors'];
+                $coolpay->logger()->warning('Cron cancel of order ' . $orderId . ' (payment never started) failed: ' . $e->getMessage(), $orderId);
             }
         }
 
