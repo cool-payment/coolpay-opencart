@@ -1,7 +1,7 @@
 {
   "name": "CoolPay",
   "description": "Accept QRIS and Virtual Account payments through the CoolPay payment popup.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "PT Hobicode Teknologi Indonesia",
   "link": "https://coolpay.id"
 }

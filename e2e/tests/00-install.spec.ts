@@ -58,11 +58,11 @@ test('the extension zip installs through the OpenCart installer and connects to 
   await (await chooser).setFiles(EXTENSION_ZIP);
   await expect(page.locator('#alert .alert-success')).toBeVisible({ timeout: 60_000 });
   const row = page.locator('#extension tr').filter({ hasText: 'CoolPay' });
-  await expect(row).toContainText('1.0.0');
+  await expect(row).toContainText('1.0.1');
   await row.locator('a.btn-success').click();
   await expect(page.locator('#progress-text .text-success')).toBeVisible({ timeout: 120_000 });
   await expect(row.locator('a.btn-warning')).toBeVisible();
-  expect(fs.existsSync(path.join(SHOP_DIR, 'extension/coolpay/system/library/vendor/coolpay-id/coolpay-php/src/Internal/SecretStore.php'))).toBeTruthy();
+  expect(fs.existsSync(path.join(SHOP_DIR, 'extension/coolpay/system/library/vendor/cool-payment/coolpay-php/src/Internal/SecretStore.php'))).toBeTruthy();
 
   // Extensions > Extensions > Payments: install CoolPay, then open its settings.
   await page.goto(adminUrl('marketplace/extension', token, 'type=payment'));

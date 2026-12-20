@@ -24,7 +24,7 @@ use CoolPay\OpenCart\StatusChecker;
  */
 final class Extension
 {
-    public const VERSION = '1.0.0';
+    public const VERSION = '1.0.1';
 
     public const CODE = 'payment_coolpay';
 
