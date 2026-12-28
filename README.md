@@ -177,6 +177,16 @@ Cara mencopot:
 
 Status **Menunggu pembayaran CoolPay** dan tabel `coolpay_order`, `coolpay_session`, serta `coolpay_event` sengaja tidak dihapus. Dengan begitu pesanan lama tetap menampilkan riwayatnya, dan callback pesanan lama tetap cocok jika ekstensi dipasang lagi. Hapus manual jika tidak diperlukan.
 
+## Pakai AI?
+
+Ekstensi ini dipasang tanpa coding. Kalau Anda mengubah toko dengan bantuan asisten AI coding seperti Claude Code, Codex, atau Cursor, pasang skill CoolPay di folder proyek Anda. Dengan skill ini, AI tahu cara kerja CoolPay dan tidak menulis ulang yang sudah dikerjakan ekstensi ini.
+
+```bash
+npx skills add cool-payment/skills
+```
+
+Panduan lengkap: [coolpay.id/docs/ai-coding](https://coolpay.id/docs/ai-coding).
+
 ## Pengembangan
 
 ```bash
